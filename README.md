@@ -2,8 +2,9 @@
 
 The Cluster: the nodes of one Xmip installation, who its members are now,
 which of them takes a piece of work, and the one rotation every round robin
-of the cluster takes. Platform since 2026-11-13, mounted at
-`module/platform/cluster` (ADR-0058, amendment 2026-11-13).
+of the cluster takes, the delivery of Events to the subscribers that asked
+for them, and the sync plane that links its nodes (ADR-0058, ADR-0065,
+ADR-0067).
 
 - **`Member` and `Membership`** — a node as the other nodes reach it: its
   scope, its sync and operate addresses (`None` where it serves none), what
@@ -28,7 +29,6 @@ of the cluster takes. Platform since 2026-11-13, mounted at
   turn asking every place once, from one further than the turn before.
   Xmip Storage's round robin and placement take their turns from it
   (ADR-0056 and `deployment-model.md` section 3, amendments 2026-11-13).
-
 - **`Timing`** — every bound the sync plane keeps, each a `[tuning]` key
   per cluster and per node (`sync_beat`, `sync_silence`, `sync_handshake`,
   `sync_watch`, `sync_connect`, `sync_write`, `sync_retry`,
@@ -38,6 +38,14 @@ of the cluster takes. Platform since 2026-11-13, mounted at
 All of that is the crate's pure part: it opens no socket, starts no thread
 and reads no clock, so `xmip-core-configure` and `xmip-core-persist` take
 it with `default-features = false`.
+
+A Cluster is not a broker. Its work store, the Ledger (`doc/terminology.md`,
+*Ledger*), is the Cluster's, reached through Xmip Storage, the nodes
+declaring the Storage role. The Cluster is where a Work Process's state
+belongs, so execution ownership may move between nodes without the state
+moving. The same Message is kept from being recovered by two nodes at once
+by a time-limited claim through Xmip Storage (`deployment-model.md`
+section 9).
 
 ## Delivery (ADR-0065)
 
@@ -167,10 +175,9 @@ of Xmip's own parts is (`net::accepting`, `tls::bounded`): at most
 handshake (32), a connection past either closed as it is accepted and the
 first of a run told to the node's audit, each handshake done within
 `sync_handshake` in all, however it is read, and a failed accept asked
-again after a pause. Until 2026-12-02 it took every connection on a thread
-of its own, bounded a handshake read by read, and asked a failed accept
-again at once (the outside review of 2026-11-28, on unbounded accepts; ADR-0031,
-amendment 2026-12-02). Held by `tests/sync.rs` (nodes in this
+again after a pause (ADR-0031, amendment 2026-12-02). No node joins the
+sync plane from its configuration yet: the runtime reads the `sync_` keys
+and holds them. Held by `tests/sync.rs` (nodes in this
 process) and `tests/sync_process.rs` (nodes in processes of their own,
 each one's temporary directory the cluster's folder, so a node the test
 kills leaves no folder behind).
@@ -191,12 +198,3 @@ by round beside a plain wake, its processor time too
 Windows machine, release build: a publish to one matching subscription
 about 0.7 µs, to a hundred about 15 µs; publish to receipt a median of
 about 40 µs and a 99th percentile under 100 µs.
-
-A Cluster is not a broker. Its work store, the Ledger (`doc/terminology.md`,
-*Ledger*), is the Cluster's, reached through Xmip Storage, the nodes
-declaring the Storage role. The Cluster is where Process State belongs, so
-execution ownership may move between nodes without the state moving. The
-same Message is kept from being recovered by two nodes at once by a
-time-limited claim through Xmip Storage (`deployment-model.md` section 9).
-
-`architecture.toml` carries the maturity.

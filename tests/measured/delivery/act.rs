@@ -58,7 +58,7 @@ fn a_resume_wakes_a_waiting_drain_within_a_millisecond() {
     });
     let mut rounds = Rounds::crossing(1);
     for _ in 0..ROUNDS {
-        hub.act(id, Act::Pause, "ilian").expect("paused");
+        hub.act(id, Act::Pause, "alice").expect("paused");
         let _ = hub.publish(Event::completed(
             Stage::Receive,
             Outcome::Success,
@@ -70,7 +70,7 @@ fn a_resume_wakes_a_waiting_drain_within_a_millisecond() {
         // processor time to its word back, as a plain wake's round counts.
         let from = ProcessorTime::process();
         let resumed_at = Instant::now();
-        hub.act(id, Act::Resume, "ilian").expect("resumed");
+        hub.act(id, Act::Resume, "alice").expect("resumed");
         let (woke, taken) = told.recv_timeout(Duration::from_secs(5)).expect("woke");
         rounds.took.push(woke.duration_since(resumed_at));
         rounds.worked.push(from.elapsed());

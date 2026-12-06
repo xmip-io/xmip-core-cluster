@@ -72,8 +72,8 @@ fn a_paused_subscription_keeps_queuing_hands_nothing_over_and_counts_what_it_mis
         .expect("allowed");
     let id = subscription.id();
 
-    let said = hub.act(id, Act::Pause, "ilian").expect("paused");
-    assert!(said.contains("paused by ilian"), "{said}");
+    let said = hub.act(id, Act::Pause, "alice").expect("paused");
+    assert!(said.contains("paused by alice"), "{said}");
     assert_eq!(hub.publish(received()), 1, "a paused queue still takes");
     assert_eq!(hub.publish(received()), 1);
     assert_eq!(hub.publish(received()), 0, "and still holds its capacity");
@@ -101,14 +101,14 @@ fn a_paused_subscription_keeps_queuing_hands_nothing_over_and_counts_what_it_mis
     assert_eq!(standing.action, "every Event");
     assert_eq!(standing.capacity, 2);
     assert!(
-        hub.act(id, Act::Pause, "ilian")
+        hub.act(id, Act::Pause, "alice")
             .expect("said")
             .contains("already")
     );
 
     let audit = audited(&at);
     assert!(audit.contains("action = \"event.pause\""), "{audit}");
-    assert!(audit.contains("\"by\" = \"ilian\""), "{audit}");
+    assert!(audit.contains("\"by\" = \"alice\""), "{audit}");
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn resuming_hands_over_what_queued_and_wakes_a_waiting_drain() {
         .subscribe(subscriber(&at), Filter::everything(), 0)
         .expect("allowed");
     let id = subscription.id();
-    hub.act(id, Act::Pause, "ilian").expect("paused");
+    hub.act(id, Act::Pause, "alice").expect("paused");
     let first = received();
     let _ = hub.publish(first.clone());
 
@@ -130,8 +130,8 @@ fn resuming_hands_over_what_queued_and_wakes_a_waiting_drain() {
         (delivery, subscription)
     });
     std::thread::sleep(Duration::from_millis(20));
-    let said = hub.act(id, Act::Resume, "ilian").expect("resumed");
-    assert!(said.contains("resumed by ilian"), "{said}");
+    let said = hub.act(id, Act::Resume, "alice").expect("resumed");
+    assert!(said.contains("resumed by alice"), "{said}");
 
     // How soon is the timing program's (tests/measured/act.rs).
     told.recv_timeout(Duration::from_secs(5)).expect("woke");
@@ -153,8 +153,8 @@ fn removing_ends_it_its_holder_finds_it_closed_and_a_second_act_is_refused() {
         .expect("allowed");
     let id = subscription.id();
 
-    let said = hub.act(id, Act::Remove, "ilian").expect("removed");
-    assert!(said.contains("removed by ilian"), "{said}");
+    let said = hub.act(id, Act::Remove, "alice").expect("removed");
+    assert!(said.contains("removed by alice"), "{said}");
     assert_eq!(hub.subscriptions(), 0);
     assert_eq!(hub.standing(&node()), [] as [EventSubscription; 0]);
     assert!(subscription.is_closed());
@@ -165,7 +165,7 @@ fn removing_ends_it_its_holder_finds_it_closed_and_a_second_act_is_refused() {
     );
 
     for act in Act::ALL {
-        let refused = hub.act(id, act, "ilian").expect_err("gone");
+        let refused = hub.act(id, act, "alice").expect_err("gone");
         assert!(
             refused.to_string().starts_with("REFUSED: no subscription"),
             "{refused}"
@@ -184,7 +184,7 @@ fn removing_a_listened_subscription_ends_its_thread() {
     let id = subscription.id();
     let listener = subscription.listen(|_| {}).expect("listening");
 
-    hub.act(id, Act::Remove, "ilian").expect("removed");
+    hub.act(id, Act::Remove, "alice").expect("removed");
     let started = Instant::now();
     drop(listener);
     assert!(
