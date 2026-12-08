@@ -155,6 +155,13 @@ mod tests {
     use super::*;
     use node::{NodeRole, Stage};
 
+    /// The three stage roles together: a node serving every stage.
+    const WHOLE: [NodeRole; 3] = [
+        NodeRole::Receiving,
+        NodeRole::WorkProcessing,
+        NodeRole::Sending,
+    ];
+
     /// The test cluster's first `roles.len()` nodes, each declaring its
     /// roles: named by the fixture, never written here.
     fn nodes(roles: &[&[NodeRole]]) -> Vec<(String, Capability)> {
@@ -171,7 +178,7 @@ mod tests {
         let nodes = nodes(&[
             &[NodeRole::Receiving],
             &[NodeRole::Sending],
-            &[NodeRole::Executing],
+            &WHOLE,
             &[NodeRole::Storage],
         ]);
         let rotation = Rotation::new();
@@ -228,9 +235,9 @@ mod tests {
     fn work_every_able_node_runs_is_on_each_of_them_and_refused_where_none_is() {
         let nodes = nodes(&[
             &[NodeRole::Receiving],
-            &[NodeRole::Processing],
+            &[NodeRole::WorkProcessing],
             &[NodeRole::Storage],
-            &[NodeRole::Executing],
+            &WHOLE,
         ]);
         let process = Requirement::serving(Stage::Process);
         let on: Vec<&str> = every(process.clone(), &nodes)
@@ -287,9 +294,9 @@ mod tests {
     fn work_requiring_node_capabilities_goes_only_to_a_node_declaring_them() {
         let words = |said: &[&str]| said.iter().map(ToString::to_string).collect::<Vec<_>>();
         let mut nodes = nodes(&[
-            &[NodeRole::Processing],
-            &[NodeRole::Executing],
-            &[NodeRole::Processing],
+            &[NodeRole::WorkProcessing],
+            &WHOLE,
+            &[NodeRole::WorkProcessing],
         ]);
         let module = words(&["order-approval-module"]);
         nodes[2].1 = nodes[2].1.clone().with_declared(&module).expect("a word");
@@ -317,8 +324,8 @@ mod tests {
             refused.to_string(),
             format!(
                 "REFUSED: no node satisfies work requiring serving Work Process, \
-                 order-approval-module; considered {} (processing; declares none), \
-                 {} (executing; declares erp-direct).",
+                 order-approval-module; considered {} (work-processing; declares none), \
+                 {} (receiving,work-processing,sending; declares erp-direct).",
                 nodes[0].0, nodes[1].0
             )
         );
@@ -341,7 +348,7 @@ mod tests {
         let members = [Member {
             node: cluster.node_scope(0),
             address: None,
-            capability: Capability::of(&[NodeRole::Executing]),
+            capability: Capability::of(&WHOLE),
             operate: None,
             storage_place: None,
             stopped: None,
