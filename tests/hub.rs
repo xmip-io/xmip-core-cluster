@@ -150,11 +150,16 @@ fn a_listener_is_called_back_on_its_own_thread_until_dropped() {
 
     let listener = subscription
         .listen(move |event| {
-            let _ = tell.send((event.id, std::thread::current().id()));
+            tell.send((event.id, std::thread::current().id()))
+                .expect("the test hears it");
         })
         .expect("a thread");
     let event = received(Outcome::Success);
-    let _ = hub.publish(event.clone());
+    assert_eq!(
+        hub.publish(event.clone()),
+        1,
+        "the listener's subscription took it"
+    );
 
     let (id, thread) = told
         .recv_timeout(Duration::from_secs(2))
@@ -196,13 +201,19 @@ fn a_listener_dropped_in_its_own_callback_is_closed_before_the_program_stops() {
     let listener = subscription
         .listen(move |_| {
             drop(taken.lock().expect("held").take());
-            let _ = dropped.send(());
+            dropped.send(()).expect("the test waits for the drop");
             // The program records its stop before this callback returns.
-            let _ = was_stopped.recv_timeout(Duration::from_secs(5));
+            was_stopped
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the program recorded its stop");
         })
         .expect("a thread");
     *held.lock().expect("held") = Some(listener);
-    let _ = hub.publish(received(Outcome::Success));
+    assert_eq!(
+        hub.publish(received(Outcome::Success)),
+        1,
+        "the listener's subscription took it"
+    );
 
     was_dropped
         .recv_timeout(Duration::from_secs(5))
@@ -248,8 +259,12 @@ fn a_listener_dropped_in_its_own_callback_is_called_back_no_more() {
         .subscribe(subscriber(program(&at)), Filter::everything(), 0)
         .expect("allowed");
     let first = received(Outcome::Success);
-    let _ = hub.publish(first.clone());
-    let _ = hub.publish(received(Outcome::Success));
+    assert_eq!(hub.publish(first.clone()), 1, "queued for the listener");
+    assert_eq!(
+        hub.publish(received(Outcome::Success)),
+        1,
+        "queued for the listener"
+    );
     let held = Held::default();
     let (tell, told) = mpsc::channel();
 
@@ -259,7 +274,7 @@ fn a_listener_dropped_in_its_own_callback_is_called_back_no_more() {
     let listener = subscription
         .listen(move |event| {
             drop(taken.lock().expect("held").take());
-            let _ = tell.send(event.id);
+            tell.send(event.id).expect("the test hears it");
         })
         .expect("a thread");
     *holding = Some(listener);

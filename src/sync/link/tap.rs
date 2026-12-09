@@ -20,18 +20,21 @@ use xcore::lock::{Locked, ReadWriteLocked};
 
 use crate::delivery::hub::Hub;
 use crate::delivery::queue::Queue;
-use crate::sync::link::Frame;
+use crate::sync::link::{Frame, LinkError};
 use xevent::Event;
 use xevent::filter::Filter;
 
 /// What one asking node wants, by its subscriptions' numbers there.
-pub(crate) type Wants = Arc<Vec<(u64, Filter)>>;
+pub(crate) type Wants = Arc<[(u64, Filter)]>;
 
 /// How many Events a link's queue holds while the link writes.
 pub(crate) const CAPACITY: usize = 4096;
 
 /// One link's filters and queue: what one node listening here wants of
-/// this node's own Events.
+/// this node's own Events. What it wants is replaced whole, and each count
+/// it missed is raised or taken in one statement, so both are taken whether
+/// or not a thread panicked holding them (`xcore::lock`).
+#[derive(Debug)]
 pub struct Tap {
     wants: RwLock<Wants>,
     queue: Queue,
@@ -43,14 +46,14 @@ impl Tap {
     /// on, and the answer is the generation it asked at.
     ///
     /// # Errors
-    /// It said what only an answering node says, in words.
-    pub fn asked(&self, frame: Frame) -> Result<Frame, String> {
+    /// It said what only an answering node says ([`LinkError::Answered`]).
+    pub fn asked(&self, frame: Frame) -> Result<Frame, LinkError> {
         match frame {
             Frame::Wants(generation, wants) => {
-                *self.wants.write_locked() = Arc::new(wants);
+                *self.wants.write_locked() = Arc::from(wants);
                 Ok(Frame::Wanted(generation))
             }
-            _ => Err("the node said what only an answering node says".to_string()),
+            _ => Err(LinkError::Answered),
         }
     }
 
@@ -105,7 +108,7 @@ impl Hub {
     #[must_use]
     pub fn tap(&self) -> Arc<Tap> {
         let tap = Arc::new(Tap {
-            wants: RwLock::new(Arc::new(Vec::new())),
+            wants: RwLock::new(Arc::from([])),
             queue: Queue::new(CAPACITY),
             missed: Mutex::new(BTreeMap::new()),
         });
@@ -121,8 +124,8 @@ impl Hub {
 
     fn change_taps(&self, edit: impl FnOnce(&mut Vec<Arc<Tap>>)) {
         let mut held = self.inner.taps.write_locked();
-        let mut next = held.as_ref().clone();
+        let mut next = held.to_vec();
         edit(&mut next);
-        *held = Arc::new(next);
+        *held = Arc::from(next);
     }
 }

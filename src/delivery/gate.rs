@@ -17,16 +17,21 @@ use authorize::Authorizer;
 
 use crate::delivery::hub::Hub;
 
-/// The policies a hub's subscribers are authorized by.
-pub(crate) struct Gate(RwLock<Arc<Vec<Arc<dyn Authorizer>>>>);
+/// The policies a hub's subscribers are authorized by, as a subscribe reads
+/// them: one pointer to clone. Replaced whole, never changed in place, so it
+/// is taken by `ReadWriteLocked` (rust-style.md section 7c).
+pub(crate) struct Gate(RwLock<Policies>);
+
+/// Every policy, shared and never changed.
+pub(crate) type Policies = Arc<[Arc<dyn Authorizer>]>;
 
 impl Gate {
     pub(crate) fn new(policies: Vec<Arc<dyn Authorizer>>) -> Self {
-        Self(RwLock::new(Arc::new(policies)))
+        Self(RwLock::new(Arc::from(policies)))
     }
 
     /// The policies now.
-    pub(crate) fn policies(&self) -> Arc<Vec<Arc<dyn Authorizer>>> {
+    pub(crate) fn policies(&self) -> Policies {
         Arc::clone(&self.0.read_locked())
     }
 }
@@ -36,7 +41,7 @@ impl Hub {
     /// the hub was handed before: what a node starting hands the process's
     /// hub, and what a program hosting a hub of its own hands it.
     pub fn authorize_by(&self, policies: Vec<Arc<dyn Authorizer>>) {
-        *self.inner.gate.0.write_locked() = Arc::new(policies);
+        *self.inner.gate.0.write_locked() = Arc::from(policies);
     }
 }
 
@@ -46,6 +51,7 @@ mod tests {
     use audit_file::FileSink;
     use audit_file::temporary::Folder;
     use authorize_party::PartyPolicy;
+    use std::assert_matches;
     use std::path::Path;
     use xcore::PartyId;
 
@@ -65,16 +71,16 @@ mod tests {
         let at = Folder::new("cluster-gate");
         let hub = Hub::new(Vec::new());
         let refused = hub.subscribe(subscriber(7, &at), Filter::everything(), 0);
-        assert!(refused.is_err(), "being here admits nobody");
+        assert_matches!(refused, Err(_), "being here admits nobody");
 
         hub.authorize_by(vec![Arc::new(PartyPolicy::new().allow(PartyId::new(7)))]);
-        assert!(
-            hub.subscribe(subscriber(7, &at), Filter::everything(), 0)
-                .is_ok()
+        assert_matches!(
+            hub.subscribe(subscriber(7, &at), Filter::everything(), 0),
+            Ok(_)
         );
-        assert!(
-            hub.subscribe(subscriber(8, &at), Filter::everything(), 0)
-                .is_err(),
+        assert_matches!(
+            hub.subscribe(subscriber(8, &at), Filter::everything(), 0),
+            Err(_),
             "another Party in the same process is not allowed by it"
         );
     }

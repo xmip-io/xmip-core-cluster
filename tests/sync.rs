@@ -5,6 +5,10 @@
 //! joins is followed. Two and three nodes in this process, each its own
 //! hub on its own sync listener, over Xmip's mutual TLS; and a sync
 //! listener held to its counts against peers that hold it up.
+#![expect(
+    clippy::expect_used,
+    reason = "a test's helper: a failed expect is the test failing"
+)]
 
 #[path = "sync/test_cluster.rs"]
 mod test_cluster;

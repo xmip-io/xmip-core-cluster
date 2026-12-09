@@ -46,7 +46,7 @@ fn a_publish_to_a_hundred_subscriptions_takes_microseconds() {
         })
         .collect();
     let events: Vec<Event> = (0..1000).map(|_| received(Outcome::Success)).collect();
-    let each = published(&hub, events, "a publish to 100 matching subscriptions");
+    let each = published(&hub, events, 100, "a publish to 100 matching subscriptions");
     assert!(each < Duration::from_millis(1), "a publish took {each:?}");
     drop(subscriptions);
 
@@ -54,23 +54,26 @@ fn a_publish_to_a_hundred_subscriptions_takes_microseconds() {
         .subscribe(subscriber(&at), Filter::everything(), 4096)
         .expect("allowed");
     let events: Vec<Event> = (0..1000).map(|_| received(Outcome::Success)).collect();
-    let each = published(&hub, events, "a publish to 1 matching subscription");
+    let each = published(&hub, events, 1, "a publish to 1 matching subscription");
     assert!(each < Duration::from_millis(1), "a publish took {each:?}");
     drop(one);
 }
 
-/// `events` published one by one on `hub`, each timed, printed under
-/// `what`: the fastest of five (`xcore::latency::spread`). A publish waits
-/// on no wake — it offers the Event to each matching subscription's queue —
-/// so no plain wake is measured beside it. Until 2026-11-15 the thousand
-/// were timed together, an average.
-fn published(hub: &Hub, events: Vec<Event>, what: &str) -> Duration {
+/// `events` published one by one on `hub`, each taken by its `matching`
+/// subscriptions and timed, printed under `what`: the fastest of five
+/// (`xcore::latency::spread`). A publish waits on no wake — it offers the
+/// Event to each matching subscription's queue — so no plain wake is
+/// measured beside it. Until 2026-11-15 the thousand were timed together,
+/// an average.
+fn published(hub: &Hub, events: Vec<Event>, matching: usize, what: &str) -> Duration {
     let taken = events
         .into_iter()
         .map(|event| {
             let started = Instant::now();
-            let _ = hub.publish(event);
-            started.elapsed()
+            let took = hub.publish(event);
+            let elapsed = started.elapsed();
+            assert_eq!(took, matching, "{what}");
+            elapsed
         })
         .collect();
     spread(what, taken).fastest_of_five

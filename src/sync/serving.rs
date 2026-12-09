@@ -31,12 +31,14 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use xcore::lock::Locked;
 
+use super::SyncError;
 use super::link::{self, ALPN, Tap};
 use crate::delivery::audit_trail::noted;
 use crate::delivery::hub::Hub;
 use audit::program_audit::ProgramAudit;
 use net::accepting::{Counts, Limits, Refused, Taken};
 use net::watched::Watched;
+use xcore::told::{joined, said as thrown_said};
 use xcore::{Clock, Severity};
 
 use crate::Timing;
@@ -83,10 +85,10 @@ pub(super) struct Serving {
 impl Serving {
     /// Serve the hub's own Events to every node connecting to `listener`
     /// with a certificate reaching the identity's anchors.
-    pub(super) fn start(given: Serves<'_>, listener: TcpListener) -> Result<Self, String> {
+    pub(super) fn start(given: Serves<'_>, listener: TcpListener) -> Result<Self, SyncError> {
         let (hub, identity, timing, audit, clock) = given;
-        let config = tls::alpn::selecting(identity.server().map_err(|e| e.message)?, &[ALPN]);
-        let address = listener.local_addr().map_err(|e| e.to_string())?;
+        let config = tls::alpn::selecting(identity.server()?, &[ALPN]);
+        let address = listener.local_addr()?;
         let serve = Arc::new(Serve {
             hub: hub.clone(),
             config: Arc::new(config),
@@ -105,8 +107,7 @@ impl Serving {
             let (serve, served) = (Arc::clone(&serve), Arc::clone(&served));
             std::thread::Builder::new()
                 .name("xmip-event-accept".to_string())
-                .spawn(move || accept(&listener, &serve, &served))
-                .map_err(|e| e.to_string())?
+                .spawn(move || accept(&listener, &serve, &served))?
         };
         Ok(Self {
             address,
@@ -122,25 +123,40 @@ impl Serving {
 
     /// Stop: nothing accepted after, every link ended, every thread
     /// finished.
-    pub(super) fn stop(&mut self) {
-        if self.serve.stopping.swap(true, Ordering::SeqCst) {
-            return;
-        }
+    ///
+    /// # Errors
+    /// The accepting thread panicked: what it said. A link's thread that
+    /// panicked is told as it is joined, one of many.
+    pub(super) fn stop(&mut self) -> Result<(), SyncError> {
+        self.serve.stopping.store(true, Ordering::SeqCst);
+        let address = self.address;
         // Knocked until it has heard (`net::accepting`).
-        if let Some(accepting) = self.accepting.take() {
-            let address = self.address;
-            let _ = net::accepting::woken(accepting, WAKE, || net::accepting::knock(address, WAKE));
-        }
+        let accepted = self.accepting.take().map_or(Ok(()), |accepting| {
+            net::accepting::woken(accepting, WAKE, || net::accepting::knock(address, WAKE))
+                .map_err(|thrown| SyncError::Panicked("the sync listener", thrown_said(&*thrown)))
+        });
         let served = std::mem::take(&mut *self.served.locked());
         for thread in served {
-            let _ = thread.join();
+            joined(thread, "a sync link's thread").unwrap_or_default();
         }
+        accepted
     }
 }
 
 impl Drop for Serving {
+    /// Asks only: a listener not stopped ([`Serving::stop`]) is told to
+    /// stop and its accept woken by one knock; its threads end on their
+    /// own.
     fn drop(&mut self) {
-        self.stop();
+        if !self.serve.stopping.swap(true, Ordering::SeqCst)
+            && self.accepting.is_some()
+            && !net::accepting::knock(self.address, WAKE)
+        {
+            xcore::told::told::<(), _>(
+                Err("no knock was heard"),
+                "the sync listener, dropped unstopped",
+            );
+        }
     }
 }
 
@@ -251,7 +267,7 @@ fn answer(connection: TcpStream, peer: SocketAddr, taken: Taken, serve: &Arc<Ser
             let heard = listen(serve, &tap, &out, split.reading, &ending);
             ending.store(true, Ordering::SeqCst);
             serve.hub.untap(&tap);
-            let wrote = writing.join().unwrap_or_default();
+            let wrote = joined(writing, "a sync link's writing thread").unwrap_or_default();
             if wrote.is_empty() { heard } else { wrote }
         }
         Err(error) => error.to_string(),
@@ -279,18 +295,19 @@ fn listen<W: Write>(
         || serve.stopping.load(Ordering::SeqCst) || ending.load(Ordering::SeqCst),
         || serve.clock.monotonic_nanos(),
     );
+    let mut bytes = Vec::new();
     loop {
         match link::receive(&mut watched) {
             Ok(Some(frame)) => {
                 let answered = tap
                     .asked(frame)
-                    .and_then(|answer| link::send(&mut *out.locked(), &[answer]));
+                    .and_then(|answer| link::send(&mut *out.locked(), &[answer], &mut bytes));
                 if let Err(reason) = answered {
-                    return reason;
+                    return reason.to_string();
                 }
             }
             Ok(None) => return "the node closed the link".to_string(),
-            Err(reason) => return reason,
+            Err(reason) => return reason.to_string(),
         }
     }
 }
@@ -298,9 +315,11 @@ fn listen<W: Write>(
 /// Write what the tap says to write, as it is queued; a beat at least every
 /// `beat`. Empty when the tap was closed, else why the write failed.
 fn carry<W: Write>(tap: &Tap, out: &Mutex<W>, beat: Duration) -> String {
+    let mut bytes = Vec::new();
     while let Some(frames) = tap.next(beat, BATCH) {
-        if let Err(reason) = link::send(&mut *out.locked(), &frames) {
-            return reason;
+        let sent = link::send(&mut *out.locked(), &frames, &mut bytes);
+        if let Err(reason) = sent {
+            return reason.to_string();
         }
     }
     String::new()

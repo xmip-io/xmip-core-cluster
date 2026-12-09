@@ -59,11 +59,12 @@ fn a_resume_wakes_a_waiting_drain_within_a_millisecond() {
     let mut rounds = Rounds::crossing(1);
     for _ in 0..ROUNDS {
         hub.act(id, Act::Pause, "alice").expect("paused");
-        let _ = hub.publish(Event::completed(
+        let took = hub.publish(Event::completed(
             Stage::Receive,
             Outcome::Success,
             format!("{node}/receive/a"),
         ));
+        assert_eq!(took, 1, "queued while paused");
         ask.send(()).expect("the drain waits");
         std::thread::sleep(Duration::from_millis(20));
         // The round: the resume to the drain woken, and this process's

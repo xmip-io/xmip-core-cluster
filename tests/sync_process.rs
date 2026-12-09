@@ -5,6 +5,11 @@
 //! once each; a node killed is unheard, and heard again when it is started
 //! on its port again. Driven through each node's standard input, and heard
 //! through its standard output.
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test's helper: a failed expect or panic is the test failing"
+)]
 
 #[path = "sync/test_cluster.rs"]
 mod test_cluster;
@@ -108,12 +113,17 @@ fn node_process() {
         }
         say(&out, &format!("done {line}"));
     }
+    // Every listener ends here, before the node it listens on.
+    drop(listening);
 }
 
+/// One line to the test; a line it could not be handed is told, and the
+/// test, waiting for it, fails on its bound.
 fn say(out: &Mutex<std::io::Stdout>, line: &str) {
     let mut out = out.lock().expect("stdout");
-    let _ = writeln!(out, "xmip: {line}");
-    let _ = out.flush();
+    let said = writeln!(out, "xmip: {line}").and_then(|()| out.flush());
+    drop(out);
+    xcore::told::told(said, "a node process's line to the test");
 }
 
 /// A node process as the test drives it.
@@ -151,8 +161,11 @@ impl NodeProcess {
         std::thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
                 // The harness may have begun the line: "test node_process ... ".
-                if let Some((_, said)) = line.split_once("xmip: ") {
-                    let _ = tell.send(said.to_string());
+                // Nobody to tell once the test let go of the node.
+                if let Some((_, said)) = line.split_once("xmip: ")
+                    && tell.send(said.to_string()).is_err()
+                {
+                    break;
                 }
             }
         });
@@ -236,9 +249,11 @@ impl NodeProcess {
         }
     }
 
+    /// Killed and waited for; a kill or wait that failed is told. A
+    /// process already ended is killed without a failure.
     fn kill(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        xcore::told::told(self.child.kill(), "a node process's kill");
+        xcore::told::told(self.child.wait(), "a node process's end");
     }
 }
 

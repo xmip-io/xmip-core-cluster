@@ -4,7 +4,10 @@
 //! The cluster and its nodes are named by the test cluster's `cluster.xmip`,
 //! through configure's fixture, as every test run is.
 
-#![allow(dead_code)]
+#![expect(
+    dead_code,
+    reason = "shared by three test crates, each using what it needs of it"
+)]
 
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -16,6 +19,7 @@ use audit_file::temporary::Folder;
 use authorize_party::PartyPolicy;
 use node::{Capability, Stage};
 use xcore::clock::Stepped;
+use xcore::lock::Locked;
 use xcore::{Clock, PartyId};
 use xevent::Event;
 use xevent::filter::Filter;
@@ -91,22 +95,19 @@ pub(crate) struct Roster(pub Mutex<Vec<Member>>);
 
 impl Roster {
     pub(crate) fn add(&self, member: Member) {
-        let mut members = self.0.lock().expect("roster");
+        let mut members = self.0.locked();
         members.retain(|held| held.node != member.node);
         members.push(member);
     }
 
     pub(crate) fn remove(&self, node: &str) {
-        self.0
-            .lock()
-            .expect("roster")
-            .retain(|held| held.node != node);
+        self.0.locked().retain(|held| held.node != node);
     }
 }
 
 impl Membership for Roster {
     fn members(&self) -> Result<Vec<Member>, ClusterError> {
-        Ok(self.0.lock().expect("roster").clone())
+        Ok(self.0.locked().clone())
     }
 }
 
@@ -145,7 +146,7 @@ impl TestNode {
         roster: &Arc<Roster>,
     ) -> Self {
         let port = listener.local_addr().expect("address").port();
-        let membership: Arc<dyn Membership> = roster.clone();
+        let membership: Arc<dyn Membership> = Arc::<Roster>::clone(roster);
         let joined = Self::join_with(name, listener, authority.identity(), membership);
         roster.add(Member {
             node: node(name),
@@ -241,14 +242,31 @@ impl TestNode {
             outcome,
             format!("{}/receive/orders", node(&self.name)),
         );
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "how many took it here is no matter: a test counts what each subscriber heard"
+        )]
         let _ = self.hub.publish(event.clone());
         event
     }
 
-    /// Leave the cluster.
+    /// Leave the cluster: every link ended and every thread of its plane
+    /// finished.
     pub(crate) fn leave(&mut self) {
         if let Some(plane) = self.plane.take() {
-            plane.stop();
+            plane
+                .stop()
+                .expect("the plane stopped, no thread of it panicking");
+        }
+    }
+}
+
+impl Drop for TestNode {
+    /// A node still joined leaves as the test ends, before its audit's
+    /// folder is removed; a thread of it that panicked is told.
+    fn drop(&mut self) {
+        if let Some(plane) = self.plane.take() {
+            xcore::told::told(plane.stop(), "a test node's plane");
         }
     }
 }

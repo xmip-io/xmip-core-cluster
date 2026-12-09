@@ -164,6 +164,10 @@ pub fn refused(
 /// dev-dependency turns on: it keeps a test's helper out of a node's build,
 /// and guards nothing.
 #[cfg(any(test, feature = "test-support"))]
+#[expect(
+    clippy::expect_used,
+    reason = "test support: a fixture that cannot build its subscriber fails the test"
+)]
 pub mod fixture {
     use context::{AuthenticatedIdentity, Verified};
     use party::Party;

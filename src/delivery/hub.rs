@@ -26,13 +26,14 @@
 //! publishes.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
 use std::time::Duration;
 use xcore::lock::{Locked, ReadWriteLocked};
 
 use authorize::Authorizer;
-use observe::{EventSubscription as Published, PauseState, Unheard};
+use observe::{EventSubscription as Published, Unheard};
 use xcore::Severity;
 
 use crate::delivery::audit_trail::{Deliveries, described, record};
@@ -49,10 +50,10 @@ use xevent::{Event, EventError};
 pub const DEFAULT_CAPACITY: usize = 1024;
 
 /// Every subscription, as the publisher reads it: one pointer to clone.
-type Slots = Arc<Vec<Arc<Slot>>>;
+type Slots = Arc<[Arc<Slot>]>;
 
 /// Every link another node listens through, read the same way.
-pub(crate) type Taps = Arc<Vec<Arc<Tap>>>;
+pub(crate) type Taps = Arc<[Arc<Tap>]>;
 
 /// Where Events are published and subscriptions made. A clone is the same
 /// hub.
@@ -61,6 +62,18 @@ pub struct Hub {
     pub(crate) inner: Arc<Inner>,
 }
 
+impl fmt::Debug for Hub {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hub")
+            .field("subscriptions", &self.subscriptions())
+            .field("links", &self.inner.taps.read_locked().len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a hub holds. Each lock here guards a value replaced whole or changed
+/// in one statement, so it is taken whether or not a thread panicked holding
+/// it (`xcore::lock`; rust-style.md section 7c).
 pub(crate) struct Inner {
     pub(crate) gate: Gate,
     slots: RwLock<Slots>,
@@ -110,9 +123,9 @@ impl Hub {
         Self {
             inner: Arc::new(Inner {
                 gate: Gate::new(policies),
-                slots: RwLock::new(Arc::new(Vec::new())),
+                slots: RwLock::new(Arc::from([])),
                 next_slot: AtomicU64::new(1),
-                taps: RwLock::new(Arc::new(Vec::new())),
+                taps: RwLock::new(Arc::from([])),
                 watchers: Mutex::new(Vec::new()),
                 unheard: Mutex::new(BTreeMap::new()),
                 carriers: Carriers::default(),
@@ -254,9 +267,9 @@ impl Inner {
     fn change(&self, edit: impl FnOnce(&mut Vec<Arc<Slot>>)) -> u64 {
         {
             let mut held = self.slots.write_locked();
-            let mut next: Vec<Arc<Slot>> = held.as_ref().clone();
+            let mut next = held.to_vec();
             edit(&mut next);
-            *held = Arc::new(next);
+            *held = Arc::from(next);
         }
         let generation = self.carriers.raise();
         let mut watchers = self.watchers.locked();
@@ -281,11 +294,7 @@ impl Slot {
             party: self.subscriber.party().to_string(),
             action: self.filter.said(),
             scope: self.filter.reach().to_string(),
-            state: if queue.paused {
-                PauseState::Paused
-            } else {
-                PauseState::Active
-            },
+            state: queue.pause,
             queued: queue.events.len() as u64,
             capacity: self.queue.capacity() as u64,
             delivered: queue.delivered,
@@ -333,6 +342,16 @@ pub struct EventSubscription {
     pub(crate) hub: Weak<Inner>,
     subscriber: Subscriber,
     deliveries: Arc<Deliveries>,
+}
+
+impl fmt::Debug for EventSubscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EventSubscription")
+            .field("id", &self.slot.id)
+            .field("subscriber", &self.subscriber)
+            .field("closed", &self.is_closed())
+            .finish_non_exhaustive()
+    }
 }
 
 impl EventSubscription {
