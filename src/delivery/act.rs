@@ -1,7 +1,7 @@
 //! What an operator does to an Event subscription: pause it, resume it,
 //! remove it (ADR-0065, amendment 2026-09-29).
 //!
-//! The acts are the Event subscription type's (`observe::action`;
+//! The acts are the Event subscription type's (`xmip-core-action`;
 //! ADR-0052, amendment 2026-12-09): an action belongs to the type of an
 //! object, and the type implements the trait that declares its actions.
 //! Every surface names one by its typed identifier. [`Hub::act`] is the one place an act on an Event subscription is
@@ -12,8 +12,7 @@
 //! refused in words. Who may act at all is the surface's to decide by role;
 //! the hub applies what reaches it.
 
-use observe::Act;
-use observe::action::EVENT_SUBSCRIPTION;
+use action::{Act, EVENT_SUBSCRIPTION};
 use xcore::Severity;
 
 use crate::delivery::audit_trail::{described, record};

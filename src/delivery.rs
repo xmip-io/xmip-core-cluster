@@ -25,7 +25,7 @@
 //!
 //! An operator lists what a hub holds ([`hub::Hub::standing`]) and pauses,
 //! resumes or removes an Event subscription ([`hub::Hub::act`], by
-//! `observe::Act`; ADR-0065, amendment 2026-09-29); a surface that reads a
+//! `action::Act`; ADR-0065, amendment 2026-09-29); a surface that reads a
 //! node's publication only never acts on it (ADR-0014, amendment
 //! 2026-11-13).
 

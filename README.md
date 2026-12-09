@@ -94,7 +94,7 @@ without the plane (ADR-0065, amendment 2026-11-13).
 - **Operated.** `Hub::standing` lists each open Event subscription as the
   `observe::EventSubscription` a node publishes — node and number,
   subscriber, what it asks for (`Filter::said`), state and its queue's
-  counts — and `Hub::act` pauses, resumes or removes one (`observe::Act`,
+  counts — and `Hub::act` pauses, resumes or removes one (`action::Act`,
   whose words are written once for every noun an operator acts on;
   `delivery::act`): paused, it keeps queuing up to its capacity and hands
   nothing over; resumed, it hands over what queued; removed, it is closed
