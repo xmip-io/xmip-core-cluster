@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn every_frame_crosses_as_it_was() {
         let cluster = configure::fixture::test_cluster();
-        let scope = format!("{}/send/x", cluster.node_scope(0));
+        let scope = format!("{}/SendPort/x", cluster.node_scope(0));
         let event = Event::completed(Stage::Send, Outcome::Failure, scope)
             .about(PartyId::new(7))
             .saying("status", "503");

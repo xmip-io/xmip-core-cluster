@@ -27,7 +27,11 @@ fn subscriber(at: &Path) -> Subscriber {
 
 fn received(outcome: Outcome) -> Event {
     let node = configure::fixture::test_cluster().node_scope(0);
-    Event::completed(Stage::Receive, outcome, format!("{node}/receive/orders"))
+    Event::completed(
+        Stage::Receive,
+        outcome,
+        format!("{node}/ReceiveLocation/orders"),
+    )
 }
 
 #[test]

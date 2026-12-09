@@ -62,7 +62,7 @@ fn a_resume_wakes_a_waiting_drain_within_a_millisecond() {
         let _ = hub.publish(Event::completed(
             Stage::Receive,
             Outcome::Success,
-            format!("{node}/receive/a"),
+            format!("{node}/ReceiveLocation/a"),
         ));
         ask.send(()).expect("the drain waits");
         std::thread::sleep(Duration::from_millis(20));

@@ -54,7 +54,7 @@ fn received() -> Event {
     Event::completed(
         Stage::Receive,
         Outcome::Success,
-        format!("{}/receive/a", node()),
+        format!("{}/ReceiveLocation/a", node()),
     )
 }
 

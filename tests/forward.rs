@@ -81,7 +81,7 @@ fn an_event_is_kept_until_the_wire_takes_it_and_arrives_in_order() {
     });
     let mut forwarder = Forwarder::new(subscription, Mode::Binary, Shared(Arc::clone(&far)));
     let scope = format!(
-        "{}/send/b",
+        "{}/SendPort/b",
         configure::fixture::test_cluster().node_scope(0)
     );
     let first = Event::completed(Stage::Send, Outcome::Failure, scope.as_str());

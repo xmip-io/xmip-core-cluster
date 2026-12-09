@@ -340,5 +340,8 @@ fn a_node_process_killed_is_unheard_and_heard_again_when_started_again() {
     back.tell("raise");
     let heard = one.heard(1, WITHIN);
     assert_eq!(heard.len(), 1, "heard again");
-    assert_eq!(heard[0].1, format!("{}/receive/orders", node(&second)));
+    assert_eq!(
+        heard[0].1,
+        format!("{}/ReceiveLocation/orders", node(&second))
+    );
 }

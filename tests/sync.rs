@@ -154,7 +154,10 @@ fn a_node_down_is_unheard_and_heard_again_when_it_is_back() {
     back.raise(Outcome::Failure);
     let heard = drained(&on_one, 1, WITHIN);
     assert_eq!(heard.len(), 1);
-    assert_eq!(heard[0].scope, format!("{}/receive/orders", node(&name(1))));
+    assert_eq!(
+        heard[0].scope,
+        format!("{}/ReceiveLocation/orders", node(&name(1)))
+    );
 }
 
 #[test]

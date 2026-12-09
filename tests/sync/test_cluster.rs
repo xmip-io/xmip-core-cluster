@@ -239,7 +239,7 @@ impl TestNode {
         let event = Event::completed(
             Stage::Receive,
             outcome,
-            format!("{}/receive/orders", node(&self.name)),
+            format!("{}/ReceiveLocation/orders", node(&self.name)),
         );
         let _ = self.hub.publish(event.clone());
         event
