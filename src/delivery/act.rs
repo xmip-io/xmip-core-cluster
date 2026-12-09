@@ -1,10 +1,10 @@
 //! What an operator does to an Event subscription: pause it, resume it,
 //! remove it (ADR-0065, amendment 2026-09-29).
 //!
-//! The acts and their words are `observe::Act`'s, written once for every
-//! noun an operator acts on; the C boundary carries the word (`xmip_operate.h`
-//! section 11, `xmip_event_subscription_act_v1`), and every surface names an
-//! act by it. [`Hub::act`] is the one place an act on an Event subscription is
+//! The acts are the Event subscription type's (`xmip-core-action`;
+//! ADR-0052, amendment 2026-12-09): an action belongs to the type of an
+//! object, and the type implements the trait that declares its actions.
+//! Every surface names one by its typed identifier. [`Hub::act`] is the one place an act on an Event subscription is
 //! applied: paused, a subscription keeps queuing up to its capacity and
 //! hands nothing over; resumed, it hands over what queued; removed, it is
 //! closed and gone. Every act is recorded in the subscriber's own audit,
@@ -12,7 +12,7 @@
 //! refused in words. Who may act at all is the surface's to decide by role;
 //! the hub applies what reaches it.
 
-use observe::{Act, Noun};
+use action::{Act, EVENT_SUBSCRIPTION};
 use xcore::Severity;
 
 use crate::delivery::audit_trail::{described, record};
@@ -47,13 +47,10 @@ impl Hub {
                 self.forget(id);
                 format!("subscription {id} removed by {who}")
             }
-            // No act an Event subscription takes: refused in observe's words.
-            Act::Replay | Act::Retry | Act::Dismiss => {
+            // No act an Event subscription takes: refused in its type's words.
+            Act::Replay | Act::Dismiss => {
                 return Err(EventError::new(
-                    Noun::EventSubscription
-                        .act(act.word())
-                        .err()
-                        .unwrap_or_default(),
+                    EVENT_SUBSCRIPTION.takes(act).err().unwrap_or_default(),
                 ));
             }
         };
@@ -63,7 +60,7 @@ impl Hub {
         about.insert("by".to_string(), who.to_string());
         record(
             &slot.subscriber,
-            &Noun::EventSubscription.action(act),
+            &EVENT_SUBSCRIPTION.audit(act),
             Severity::Information,
             &said,
             about,

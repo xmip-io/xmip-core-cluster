@@ -23,10 +23,12 @@ context = { workspace = true, optional = true }
 # Delivery's: whether a subscriber may see what it asked for is the
 # authorization gate's decision, asked here and never written again.
 authorize = { workspace = true, optional = true }
-# Delivery's: what a hub holds is published as observe's records, an
-# operator's acts and their words are observe's Act, and who is unheard
-# is said as observe's Unheard.
+# Delivery's: what a hub holds is published as observe's records, and who
+# is unheard is said as observe's Unheard.
 observe = { workspace = true, optional = true }
+# Delivery's: an operator's acts and their words, the Event subscription
+# type's (xmip-core-action).
+action = { workspace = true, optional = true }
 # Delivery's: at least once over the wire, each attempt decided by the
 # guards (ADR-0065 clause 3).
 resilience = { workspace = true, optional = true }
@@ -56,6 +58,7 @@ delivery = [
     "dep:context",
     "dep:authorize",
     "dep:observe",
+    "dep:action",
     "dep:resilience",
     "dep:audit",
     "dep:net",
