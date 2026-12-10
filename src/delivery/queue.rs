@@ -7,31 +7,33 @@
 //! go of. Closed, it takes nothing more and wakes whoever waits.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Duration;
-use xcore::lock::Locked;
 
-use xcore::wake::Wake;
+use observe::PauseState;
+use xcore::wake::{Held, Watched};
 
 use crate::delivery::hub::Delivery;
 use xevent::Event;
 
 /// One bounded queue.
+#[derive(Debug)]
 pub(crate) struct Queue {
     capacity: usize,
-    state: Mutex<State>,
-    ready: Wake,
+    /// Its writers change it in one statement each, so it is taken whether
+    /// or not a thread panicked holding it (`xcore::wake::Watched`).
+    state: Watched<State>,
 }
 
 /// What the queue holds and has done.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct State {
     pub(crate) events: VecDeque<Arc<Event>>,
     /// Refused since the drain before, handed over at the next.
     pub(crate) refused: u64,
     pub(crate) closed: bool,
     /// Held by an operator: queuing goes on, handing over does not.
-    pub(crate) paused: bool,
+    pub(crate) pause: PauseState,
     /// Handed over since the queue was made.
     pub(crate) delivered: u64,
     /// Refused since the queue was made.
@@ -45,8 +47,7 @@ impl Queue {
     pub(crate) fn new(capacity: usize) -> Self {
         Self {
             capacity,
-            state: Mutex::new(State::default()),
-            ready: Wake::new(),
+            state: Watched::default(),
         }
     }
 
@@ -68,7 +69,7 @@ impl Queue {
         }
         state.events.push_back(Arc::clone(event));
         drop(state);
-        self.ready.notify_one();
+        self.state.notify_one();
         true
     }
 
@@ -79,28 +80,25 @@ impl Queue {
         state.refused += count;
         state.missed += count;
         drop(state);
-        self.ready.notify_one();
+        self.state.notify_one();
     }
 
     /// Wake the drain to hand over what changed, Event or not.
     pub(crate) fn tell(&self) {
         self.state().told = true;
-        self.ready.notify_all();
+        self.state.notify_all();
     }
 
     /// Up to `max` Events, waiting up to `timeout` for the first. Paused,
     /// nothing is handed over: the wait lasts until it is resumed, closed
     /// or out of time, and what queued stays queued.
     pub(crate) fn take(&self, timeout: Duration, max: usize) -> Delivery {
-        let state = self.state();
-        let (mut state, _) = self
-            .ready
-            .wait_timeout_while(&self.state, state, timeout, |state| {
-                !state.closed
-                    && (state.paused
-                        || (state.events.is_empty() && state.refused == 0 && !state.told))
-            });
-        if state.paused {
+        let (mut state, _) = self.state().wait_timeout_while(timeout, |state| {
+            !state.closed
+                && (state.pause == PauseState::Paused
+                    || (state.events.is_empty() && state.refused == 0 && !state.told))
+        });
+        if state.pause == PauseState::Paused {
             return Delivery::default();
         }
         let count = state.events.len().min(max.max(1));
@@ -115,19 +113,19 @@ impl Queue {
     }
 
     /// Hold delivery, or let go of it; whether that changed anything.
-    pub(crate) fn hold(&self, paused: bool) -> bool {
+    pub(crate) fn hold(&self, pause: PauseState) -> bool {
         let mut state = self.state();
-        let changed = state.paused != paused;
-        state.paused = paused;
+        let changed = state.pause != pause;
+        state.pause = pause;
         drop(state);
-        self.ready.notify_all();
+        self.state.notify_all();
         changed
     }
 
     /// Stop taking Events and wake anyone waiting.
     pub(crate) fn close(&self) {
         self.state().closed = true;
-        self.ready.notify_all();
+        self.state.notify_all();
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -135,7 +133,7 @@ impl Queue {
     }
 
     /// What the queue holds and has done, read under its lock.
-    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
-        self.state.locked()
+    pub(crate) fn state(&self) -> Held<'_, State> {
+        self.state.lock()
     }
 }

@@ -23,11 +23,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use xcore::lock::Locked;
 
+use super::SyncError;
 use super::link::{self, ALPN};
 use crate::delivery::audit_trail::noted;
 use crate::delivery::hub::Hub;
 use audit::program_audit::ProgramAudit;
 use net::watched::Watched;
+use xcore::told::{joined, said as thrown_said};
 use xcore::wake::Revision;
 use xcore::{Clock, Severity};
 
@@ -77,8 +79,8 @@ struct Ask {
 
 /// How one attempt at the link ended.
 enum Ended {
-    /// It was never made.
-    NotMade(String),
+    /// It was never made, for this.
+    NotMade(SyncError),
     /// It was made and broke, or this side ended it.
     Ended(String),
 }
@@ -90,16 +92,15 @@ impl Upstream {
         following: Following<'_>,
         member: Member,
         timing: Timing,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SyncError> {
         let (hub, by, config, audit, clock) = following;
-        let address = member
-            .address
-            .clone()
-            .ok_or_else(|| "it names no sync listener".to_string())?;
-        let host = address
-            .rsplit_once(':')
-            .map(|(host, _)| host.trim_start_matches('[').trim_end_matches(']'))
-            .ok_or_else(|| format!("'{address}' names no port"))?
+        let address = member.address.clone().ok_or(SyncError::NoListener)?;
+        let Some((host, _)) = address.rsplit_once(':') else {
+            return Err(SyncError::NoPort(address));
+        };
+        let host = host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
             .to_string();
         let signal = Arc::new(Revision::default());
         hub.watch(&signal);
@@ -126,7 +127,7 @@ impl Upstream {
             .spawn(move || ask.run())
             .map_err(|error| {
                 hub.link_left(link);
-                error.to_string()
+                SyncError::System(error)
             })?;
         Ok(Self {
             hub: hub.clone(),
@@ -138,25 +139,37 @@ impl Upstream {
         })
     }
 
-    /// End the link and its thread. A thread in a connect to a member
-    /// that does not answer — which on Windows waits out its whole bound
-    /// even when refused — is not waited for: it ends when the connect
-    /// does, and does nothing more.
-    pub(super) fn stop(&mut self) {
+    /// End the link and its thread; once it returns, the link has left the
+    /// hub, as a drop leaves it. A thread in a connect to a member that
+    /// does not answer — which on Windows waits out its whole bound even
+    /// when refused — is not waited for: it ends when the connect does, and
+    /// does nothing more.
+    ///
+    /// # Errors
+    /// The link's thread panicked: what it said.
+    pub(super) fn stop(mut self) -> Result<(), SyncError> {
+        self.end();
+        match self.thread.take() {
+            Some(thread) if !self.connecting.load(Ordering::SeqCst) => thread
+                .join()
+                .map_err(|thrown| SyncError::Panicked("a member's link", thrown_said(&*thrown))),
+            _ => Ok(()),
+        }
+    }
+
+    /// The link's thread asked to end.
+    fn end(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         self.signal.raise();
-        if let Some(thread) = self.thread.take()
-            && !self.connecting.load(Ordering::SeqCst)
-        {
-            let _ = thread.join();
-        }
-        self.hub.link_left(self.link);
     }
 }
 
 impl Drop for Upstream {
+    /// Asks only: the link's thread told to end, and the link gone from the
+    /// hub. A thread not stopped ([`Upstream::stop`]) ends on its own.
     fn drop(&mut self) {
-        self.stop();
+        self.end();
+        self.hub.link_left(self.link);
     }
 }
 
@@ -167,7 +180,7 @@ impl Ask {
             let seen = self.signal.now();
             match self.link() {
                 Ended::NotMade(reason) => {
-                    self.unheard(&reason);
+                    self.unheard(&reason.to_string());
                     self.signal.wait(seen, retry);
                     retry = (retry * 2).min(self.timing.retry_most);
                 }
@@ -181,6 +194,10 @@ impl Ask {
             }
         }
         // No longer followed: a member that left is not missing.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a member no longer followed is heard whether or not it was unheard"
+        )]
         let _ = self.hub.heard(&self.member.node);
     }
 
@@ -195,22 +212,24 @@ impl Ask {
             return Ended::Ended("this node stopped following it".to_string());
         }
         let made = connected
-            .map_err(|failed| failed.to_string())
+            .map_err(SyncError::from)
             .and_then(|tcp| {
                 tcp.set_nodelay(true)
                     .and_then(|()| tcp.set_read_timeout(Some(timing.handshake)))
-                    .and_then(|()| tcp.set_write_timeout(Some(timing.write)))
-                    .map_err(|error| error.to_string())?;
-                tls::client_with(&self.host, tcp, Arc::clone(&self.config)).map_err(|e| e.message)
+                    .and_then(|()| tcp.set_write_timeout(Some(timing.write)))?;
+                tls::client_with(&self.host, tcp, Arc::clone(&self.config)).map_err(SyncError::from)
             })
-            .and_then(|guarded| tls::duplex::split(guarded).map_err(|e| e.message))
+            .and_then(|guarded| tls::duplex::split(guarded).map_err(SyncError::from))
             .and_then(|split| {
-                let watched = split.reading.socket().set_read_timeout(Some(timing.watch));
-                watched.map(|()| split).map_err(|error| error.to_string())
+                split
+                    .reading
+                    .socket()
+                    .set_read_timeout(Some(timing.watch))?;
+                Ok(split)
             });
         let split = match made {
             Ok(split) if split.agreed.as_deref() == Some(ALPN) => split,
-            Ok(_) => return Ended::NotMade("the node did not agree the Event link".to_string()),
+            Ok(_) => return Ended::NotMade(SyncError::NotAgreed),
             Err(reason) => return Ended::NotMade(reason),
         };
         self.hub.link_made(self.link);
@@ -239,24 +258,29 @@ impl Ask {
                     signal.raise();
                 })
         };
-        let Ok(reading) = reading else {
-            return Ended::NotMade("the link's reading thread did not start".to_string());
+        let reading = match reading {
+            Ok(reading) => reading,
+            Err(error) => {
+                return Ended::NotMade(SyncError::Unstarted("the link's reading thread", error));
+            }
         };
 
         let mut out = split.writing;
         let mut asked = None;
+        let mut bytes = Vec::new();
         let reason = loop {
             let seen = self.signal.now();
             if self.stopping.load(Ordering::SeqCst) {
                 break "this node stopped following it".to_string();
             }
-            if let Some(reason) = broke.locked().take() {
+            let broken = broke.locked().take();
+            if let Some(reason) = broken {
                 break reason;
             }
             let (generation, wants) = self.hub.asked();
             if asked != Some(generation) {
-                if let Err(reason) = link::send(&mut out, &[wants]) {
-                    break reason;
+                if let Err(reason) = link::send(&mut out, &[wants], &mut bytes) {
+                    break reason.to_string();
                 }
                 asked = Some(generation);
             }
@@ -264,7 +288,7 @@ impl Ask {
         };
         closing.store(true, Ordering::SeqCst);
         out.close();
-        let _ = reading.join();
+        joined(reading, "a member's link, reading").unwrap_or_default();
         Ended::Ended(reason)
     }
 
@@ -297,10 +321,10 @@ fn hear(
             Ok(Some(frame)) => match hub.answered(link, node, frame) {
                 Ok(true) => said(audit, node, Severity::Information, "heard again"),
                 Ok(false) => {}
-                Err(reason) => return reason,
+                Err(reason) => return reason.to_string(),
             },
             Ok(None) => return "the node closed the link".to_string(),
-            Err(reason) => return reason,
+            Err(reason) => return reason.to_string(),
         }
     }
 }

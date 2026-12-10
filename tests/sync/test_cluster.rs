@@ -4,7 +4,10 @@
 //! The cluster and its nodes are named by the test cluster's `cluster.xmip`,
 //! through configure's fixture, as every test run is.
 
-#![allow(dead_code)]
+#![expect(
+    dead_code,
+    reason = "shared by three test crates, each using what it needs of it"
+)]
 
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -16,6 +19,7 @@ use audit_file::temporary::Folder;
 use authorize_party::PartyPolicy;
 use node::{Capability, Stage};
 use xcore::clock::Stepped;
+use xcore::lock::Locked;
 use xcore::{Clock, PartyId};
 use xevent::Event;
 use xevent::filter::Filter;
@@ -34,30 +38,30 @@ fn test_cluster() -> &'static configure::fixture::TestCluster {
 
 /// The scope of the cluster every test node is in.
 #[must_use]
-pub fn cluster() -> String {
+pub(crate) fn cluster() -> String {
     test_cluster().scope()
 }
 
 /// The name of the test cluster's node at `place`.
 #[must_use]
-pub fn name(place: usize) -> String {
+pub(crate) fn name(place: usize) -> String {
     test_cluster().node(place).name.clone()
 }
 
 /// A node's scope in the cluster.
 #[must_use]
-pub fn node(name: &str) -> String {
+pub(crate) fn node(name: &str) -> String {
     format!("{}/node/{name}", cluster())
 }
 
 /// The cluster's authority, as PEM, and what issues with it.
-pub struct Authority {
+pub(crate) struct Authority {
     issuer: rcgen::CertifiedIssuer<'static, rcgen::KeyPair>,
 }
 
 impl Authority {
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         let key = rcgen::KeyPair::generate().expect("a key");
@@ -67,7 +71,7 @@ impl Authority {
 
     /// A node's certificate, its key and the anchors, as PEM.
     #[must_use]
-    pub fn issue(&self) -> (String, String, String) {
+    pub(crate) fn issue(&self) -> (String, String, String) {
         let key = rcgen::KeyPair::generate().expect("a key");
         let params =
             rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
@@ -78,7 +82,7 @@ impl Authority {
 
     /// A node's identity, as the link presents and checks it.
     #[must_use]
-    pub fn identity(&self) -> tls::Identity {
+    pub(crate) fn identity(&self) -> tls::Identity {
         let (certificate, key, anchors) = self.issue();
         tls::Identity::from_pem(certificate.as_bytes(), key.as_bytes(), anchors.as_bytes())
             .expect("an identity")
@@ -87,31 +91,28 @@ impl Authority {
 
 /// The members, as the cluster's record holds them; a test changes it.
 #[derive(Default)]
-pub struct Roster(pub Mutex<Vec<Member>>);
+pub(crate) struct Roster(pub Mutex<Vec<Member>>);
 
 impl Roster {
-    pub fn add(&self, member: Member) {
-        let mut members = self.0.lock().expect("roster");
+    pub(crate) fn add(&self, member: Member) {
+        let mut members = self.0.locked();
         members.retain(|held| held.node != member.node);
         members.push(member);
     }
 
-    pub fn remove(&self, node: &str) {
-        self.0
-            .lock()
-            .expect("roster")
-            .retain(|held| held.node != node);
+    pub(crate) fn remove(&self, node: &str) {
+        self.0.locked().retain(|held| held.node != node);
     }
 }
 
 impl Membership for Roster {
     fn members(&self) -> Result<Vec<Member>, ClusterError> {
-        Ok(self.0.lock().expect("roster").clone())
+        Ok(self.0.locked().clone())
     }
 }
 
 /// A node of the test cluster: its hub, joined.
-pub struct TestNode {
+pub(crate) struct TestNode {
     pub name: String,
     pub hub: Hub,
     pub plane: Option<Plane>,
@@ -131,21 +132,21 @@ impl TestNode {
     /// Node `name` joins, on a sync listener of its own, and is added to
     /// `roster`.
     #[must_use]
-    pub fn join(name: &str, authority: &Authority, roster: &Arc<Roster>) -> Self {
+    pub(crate) fn join(name: &str, authority: &Authority, roster: &Arc<Roster>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a sync listener");
         Self::join_on(name, listener, authority, roster)
     }
 
     /// As [`Self::join`], on `listener`.
     #[must_use]
-    pub fn join_on(
+    pub(crate) fn join_on(
         name: &str,
         listener: TcpListener,
         authority: &Authority,
         roster: &Arc<Roster>,
     ) -> Self {
         let port = listener.local_addr().expect("address").port();
-        let membership: Arc<dyn Membership> = roster.clone();
+        let membership: Arc<dyn Membership> = Arc::<Roster>::clone(roster);
         let joined = Self::join_with(name, listener, authority.identity(), membership);
         roster.add(Member {
             node: node(name),
@@ -161,7 +162,7 @@ impl TestNode {
     /// Node `name` joins on `listener`, presenting `identity`, its
     /// members kept by `membership`.
     #[must_use]
-    pub fn join_with(
+    pub(crate) fn join_with(
         name: &str,
         listener: TcpListener,
         identity: tls::Identity,
@@ -173,7 +174,7 @@ impl TestNode {
     /// Node `name` joins alone, on a sync listener of its own bounded by
     /// `timing`: a member of no roster, so nothing links to it but a test.
     #[must_use]
-    pub fn join_timed(name: &str, authority: &Authority, timing: Timing) -> Self {
+    pub(crate) fn join_timed(name: &str, authority: &Authority, timing: Timing) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a sync listener");
         let membership: Arc<dyn Membership> = Arc::new(Roster::default());
         Self::joined(name, listener, (authority.identity(), membership), timing)
@@ -214,7 +215,7 @@ impl TestNode {
     }
 
     /// Every node of the cluster reads the members again.
-    pub fn follow(nodes: &[&Self]) {
+    pub(crate) fn follow(nodes: &[&Self]) {
         for each in nodes {
             if let Some(plane) = &each.plane {
                 plane.follow();
@@ -224,7 +225,7 @@ impl TestNode {
 
     /// A subscription on this node, as Party `party`, to `filter`.
     #[must_use]
-    pub fn subscribe(&self, party: u128, filter: Filter) -> EventSubscription {
+    pub(crate) fn subscribe(&self, party: u128, filter: Filter) -> EventSubscription {
         let mut allowed = self.allowed.lock().expect("allowed");
         *allowed = allowed.clone().allow(PartyId::new(party));
         self.hub.authorize_by(vec![Arc::new(allowed.clone())]);
@@ -235,20 +236,37 @@ impl TestNode {
     }
 
     /// An Event raised on this node.
-    pub fn raise(&self, outcome: Outcome) -> Event {
+    pub(crate) fn raise(&self, outcome: Outcome) -> Event {
         let event = Event::completed(
             Stage::Receive,
             outcome,
             format!("{}/ReceiveLocation/orders", node(&self.name)),
         );
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "how many took it here is no matter: a test counts what each subscriber heard"
+        )]
         let _ = self.hub.publish(event.clone());
         event
     }
 
-    /// Leave the cluster.
-    pub fn leave(&mut self) {
+    /// Leave the cluster: every link ended and every thread of its plane
+    /// finished.
+    pub(crate) fn leave(&mut self) {
         if let Some(plane) = self.plane.take() {
-            plane.stop();
+            plane
+                .stop()
+                .expect("the plane stopped, no thread of it panicking");
+        }
+    }
+}
+
+impl Drop for TestNode {
+    /// A node still joined leaves as the test ends, before its audit's
+    /// folder is removed; a thread of it that panicked is told.
+    fn drop(&mut self) {
+        if let Some(plane) = self.plane.take() {
+            xcore::told::told(plane.stop(), "a test node's plane");
         }
     }
 }
@@ -257,7 +275,7 @@ impl TestNode {
 /// identity `authority` issued: where it listens. Its thread reads what the
 /// node asks, answers nothing, and ends with the link.
 #[must_use]
-pub fn silent_member(authority: &Authority) -> String {
+pub(crate) fn silent_member(authority: &Authority) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a sync listener");
     let address = listener.local_addr().expect("its address").to_string();
     let server = authority.identity().server().expect("a server");
@@ -280,7 +298,11 @@ pub fn silent_member(authority: &Authority) -> String {
 
 /// What `subscription` is handed within `within`, until `count` arrived.
 #[must_use]
-pub fn drained(subscription: &EventSubscription, count: usize, within: Duration) -> Vec<Event> {
+pub(crate) fn drained(
+    subscription: &EventSubscription,
+    count: usize,
+    within: Duration,
+) -> Vec<Event> {
     let deadline = Instant::now() + within;
     let mut heard = Vec::new();
     while heard.len() < count {
@@ -300,7 +322,7 @@ pub fn drained(subscription: &EventSubscription, count: usize, within: Duration)
 }
 
 /// Wait up to `within` for `done`.
-pub fn until(within: Duration, mut done: impl FnMut() -> bool) -> bool {
+pub(crate) fn until(within: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + within;
     while Instant::now() < deadline {
         if done() {
@@ -313,7 +335,7 @@ pub fn until(within: Duration, mut done: impl FnMut() -> bool) -> bool {
 
 /// Every failure, beneath the cluster.
 #[must_use]
-pub fn failures() -> Filter {
+pub(crate) fn failures() -> Filter {
     Filter::everything()
         .ending(Outcome::Failure)
         .beneath(cluster())

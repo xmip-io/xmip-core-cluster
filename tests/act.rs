@@ -122,7 +122,7 @@ fn resuming_hands_over_what_queued_and_wakes_a_waiting_drain() {
     let id = subscription.id();
     hub.act(id, Act::Pause, "alice").expect("paused");
     let first = received();
-    let _ = hub.publish(first.clone());
+    assert_eq!(hub.publish(first.clone()), 1, "queued while paused");
 
     let (tell, told) = mpsc::channel();
     let waiting = std::thread::spawn(move || {

@@ -15,14 +15,15 @@
 //! and every give-up is audited in the subscriber's audit.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use resilience::{Guard, Guarded, execute};
-use xcore::{PartyId, Severity};
-use xevent::Event;
+use xcore::{Failure, PartyId, Severity};
 use xevent::binding::Mode;
 use xevent::wire::{Wire, WireEvent};
+use xevent::{Event, EventError};
 
 use crate::delivery::audit_trail::record;
 use crate::delivery::hub::EventSubscription;
@@ -44,6 +45,51 @@ pub struct Forwarder<W: Wire> {
     mode: Mode,
     wire: W,
     pending: VecDeque<Arc<Event>>,
+}
+
+impl<W: Wire> fmt::Debug for Forwarder<W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Forwarder")
+            .field("subscription", &self.subscription)
+            .field("mode", &self.mode)
+            .field("pending", &self.pending.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why the guards gave up on an Event, said as the pump reports it.
+#[derive(Debug)]
+enum GaveUp {
+    /// The wire's binding rules would not write it.
+    Unwritten(EventError),
+    /// A guard refused the attempt, in its words.
+    Refused(String),
+    /// A guard asked for the fallback, which a forwarder has none of.
+    Fallback,
+    /// The wire failed the last attempt the guards allowed.
+    Failed(Failure),
+}
+
+impl fmt::Display for GaveUp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unwritten(refused) => fmt::Display::fmt(refused, f),
+            Self::Refused(reason) => f.write_str(reason),
+            Self::Fallback => f.write_str("a guard asked for the fallback"),
+            // Its words alone: the pump reports why, not whether to retry.
+            Self::Failed(failure) => f.write_str(&failure.message),
+        }
+    }
+}
+
+impl std::error::Error for GaveUp {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Unwritten(refused) => Some(refused),
+            Self::Failed(failure) => Some(failure),
+            Self::Refused(_) | Self::Fallback => None,
+        }
+    }
 }
 
 impl<W: Wire> Forwarder<W> {
@@ -75,7 +121,7 @@ impl<W: Wire> Forwarder<W> {
                     self.pending.pop_front();
                 }
                 Err(reason) => {
-                    gave_up = Some(reason);
+                    gave_up = Some(reason.to_string());
                     break;
                 }
             }
@@ -97,18 +143,18 @@ impl<W: Wire> Forwarder<W> {
 
     /// One Event, written by the wire's binding rules and carried under
     /// the guards.
-    fn attempt(&self, party: PartyId, event: &Event, guards: &[&dyn Guard]) -> Result<(), String> {
+    fn attempt(&self, party: PartyId, event: &Event, guards: &[&dyn Guard]) -> Result<(), GaveUp> {
         let carried = self
             .wire
             .rules()
             .write(&WireEvent::from_event(event), self.mode)
-            .map_err(|error| error.to_string())?;
+            .map_err(GaveUp::Unwritten)?;
 
         match execute(guards, || self.wire.carry(party, &carried)) {
             Ok(Guarded::Done(())) => Ok(()),
-            Ok(Guarded::Refused(reason)) => Err(reason),
-            Ok(Guarded::Fallback) => Err("a guard asked for the fallback".to_string()),
-            Err(failure) => Err(failure.message),
+            Ok(Guarded::Refused(reason)) => Err(GaveUp::Refused(reason)),
+            Ok(Guarded::Fallback) => Err(GaveUp::Fallback),
+            Err(failure) => Err(GaveUp::Failed(failure)),
         }
     }
 

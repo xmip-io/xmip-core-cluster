@@ -14,6 +14,7 @@ use authorize_party::PartyPolicy;
 use node::Stage;
 use resilience::Guard;
 use retry::Retry;
+use xcore::lock::Locked;
 use xcore::{Failure, PartyId};
 use xevent::Event;
 use xevent::binding::{Carried, Mode, Rules};
@@ -49,16 +50,13 @@ impl Wire for Shared {
     }
 
     fn carry(&self, party: PartyId, carried: &Carried) -> Result<(), Failure> {
-        let mut refusing = self.0.refusing.lock().expect("refusing");
+        let mut refusing = self.0.refusing.locked();
         if *refusing > 0 {
             *refusing -= 1;
             return Err(Failure::retryable("the far end is busy"));
         }
-        self.0
-            .kept
-            .lock()
-            .expect("kept")
-            .push((party, carried.clone()));
+        drop(refusing);
+        self.0.kept.locked().push((party, carried.clone()));
         Ok(())
     }
 }
@@ -86,8 +84,16 @@ fn an_event_is_kept_until_the_wire_takes_it_and_arrives_in_order() {
     );
     let first = Event::completed(Stage::Send, Outcome::Failure, scope.as_str());
     let second = Event::completed(Stage::Send, Outcome::Success, scope);
-    let _ = hub.publish(first.clone());
-    let _ = hub.publish(second.clone());
+    assert_eq!(
+        hub.publish(first.clone()),
+        1,
+        "the one subscription took it"
+    );
+    assert_eq!(
+        hub.publish(second.clone()),
+        1,
+        "the one subscription took it"
+    );
 
     let twice = Retry::new(2, Duration::ZERO);
     let guards: [&dyn Guard; 1] = [&twice];
@@ -101,8 +107,10 @@ fn an_event_is_kept_until_the_wire_takes_it_and_arrives_in_order() {
 
     assert_eq!(carried.carried, 2);
     assert_eq!(carried.pending, 0);
-    let kept = far.kept.lock().expect("kept");
-    let ids: Vec<String> = kept
+    let ids: Vec<String> = far
+        .kept
+        .lock()
+        .expect("kept")
         .iter()
         .map(|(to, carried)| {
             assert_eq!(*to, party, "carried to the subscriber's Party");

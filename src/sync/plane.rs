@@ -3,6 +3,7 @@
 //! the following of who they are.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,9 +11,11 @@ use std::thread::JoinHandle;
 use xcore::lock::Locked;
 
 use audit::program_audit::ProgramAudit;
+use xcore::told::{said as thrown_said, told};
 use xcore::wake::Revision;
 use xcore::{Clock, Severity};
 
+use super::SyncError;
 use super::link::ALPN;
 use super::serving::Serving;
 use super::upstream::Upstream;
@@ -39,6 +42,17 @@ pub struct Joining {
     pub clock: Arc<dyn Clock>,
 }
 
+/// What the plane is joined as and with, its identity's secret apart.
+impl fmt::Debug for Joining {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Joining")
+            .field("node", &self.node)
+            .field("listener", &self.listener)
+            .field("timing", &self.timing)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A node's part in the sync plane: its sync listener answering the other
 /// members, and its links to them.
 pub struct Plane {
@@ -46,6 +60,16 @@ pub struct Plane {
     serving: Serving,
     following: Arc<Follow>,
     thread: Option<JoinHandle<()>>,
+}
+
+impl fmt::Debug for Plane {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Plane")
+            .field("address", &self.address)
+            .field("node", &self.following.node)
+            .field("following", &self.thread.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the following thread holds.
@@ -79,7 +103,8 @@ impl Plane {
             &joining.audit,
             &joining.clock,
         );
-        let serving = Serving::start(served, joining.listener).map_err(refused)?;
+        let serving = Serving::start(served, joining.listener)
+            .map_err(|failed| refused(failed.to_string()))?;
         let following = Arc::new(Follow {
             hub: hub.clone(),
             node: joining.node,
@@ -134,23 +159,41 @@ impl Plane {
 
     /// Leave: every link ended, the sync listener closed, every thread
     /// finished but one still in a connect, which ends with it.
-    pub fn stop(mut self) {
-        self.halt();
+    ///
+    /// # Errors
+    /// A thread of the plane panicked, in words: what it said. Everything
+    /// else is stopped all the same, and a second such thread is told.
+    pub fn stop(mut self) -> Result<(), ClusterError> {
+        self.end();
+        let followed = self.thread.take().map_or(Ok(()), |thread| {
+            thread.join().map_err(|thrown| {
+                SyncError::Panicked("the following of the members", thrown_said(&*thrown))
+            })
+        });
+        let served = self.serving.stop();
+        let stopped = match followed {
+            Ok(()) => served,
+            Err(failed) => {
+                told(served, "the sync listener, stopped after the following");
+                Err(failed)
+            }
+        };
+        stopped.map_err(|failed| ClusterError::new(format!("leaving the cluster: {failed}")))
     }
 
-    fn halt(&mut self) {
+    /// The following thread asked to end, and its links with it.
+    fn end(&self) {
         self.following.stopping.store(true, Ordering::SeqCst);
         self.following.signal.raise();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        self.serving.stop();
     }
 }
 
 impl Drop for Plane {
+    /// Asks only: the following thread told to end, which stops every
+    /// link as it does, and the sync listener told to stop. A plane not
+    /// stopped ([`Plane::stop`]) ends its threads on their own.
     fn drop(&mut self) {
-        self.halt();
+        self.end();
     }
 }
 
@@ -165,7 +208,12 @@ impl Follow {
             self.signal.wait(seen, self.timing.follow);
         }
         let upstreams = std::mem::take(&mut *self.upstreams.locked());
-        drop(upstreams);
+        for (_, upstream) in upstreams.into_values() {
+            told(
+                upstream.stop(),
+                "a member's link, stopped as the plane left",
+            );
+        }
     }
 
     /// Read the members and follow them.
@@ -195,8 +243,12 @@ impl Follow {
             })
             .map(|(node, _)| node.clone())
             .collect();
+        // Stopped under the lock, so a link that ends erases its member's
+        // unheard entry before a new link to that member can say it.
         for node in gone {
-            upstreams.remove(&node);
+            if let Some((_, upstream)) = upstreams.remove(&node) {
+                told(upstream.stop(), "a member's link, stopped as it left");
+            }
             self.said(Severity::Information, &format!("{node} left, or moved"));
         }
         for (node, member) in wanted {
@@ -216,7 +268,11 @@ impl Follow {
                     self.said(Severity::Information, &format!("{node} followed"));
                 }
                 Err(reason) => {
-                    let _ = self.hub.not_heard(&self.node, &node, &reason);
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the audit says it at every reading, unheard before or not"
+                    )]
+                    let _ = self.hub.not_heard(&self.node, &node, &reason.to_string());
                     self.said(
                         Severity::Warning,
                         &format!("{node} cannot be followed: {reason}"),

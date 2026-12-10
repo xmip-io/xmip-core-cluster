@@ -12,16 +12,19 @@
 //! nothing more and ends once the callback returns (ADR-0065, amendment
 //! 2026-11-20).
 
+use std::fmt;
 use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+
+use xcore::told::joined;
 
 use crate::delivery::hub::{EventSubscription, Inner, Slot};
 use xevent::Event;
 
 /// How long the thread sleeps between looks when nothing arrives; closing
 /// wakes it at once, so this bounds nothing an operator waits for.
-const IDLE: Duration = Duration::from_secs(60);
+const IDLE: Duration = Duration::from_mins(1);
 
 /// How many Events one drain hands the callback before it looks again.
 const BATCH: usize = 256;
@@ -31,6 +34,15 @@ pub struct Listener {
     slot: Arc<Slot>,
     hub: Weak<Inner>,
     thread: Option<JoinHandle<()>>,
+}
+
+impl fmt::Debug for Listener {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Listener")
+            .field("subscription", &self.slot.id)
+            .field("listening", &self.thread.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl EventSubscription {
@@ -44,7 +56,7 @@ impl EventSubscription {
         mut each: impl FnMut(&Event) + Send + 'static,
     ) -> std::io::Result<Listener> {
         let slot = self.slot();
-        let hub = self.hub.clone();
+        let hub = Weak::clone(&self.hub);
         let thread = thread::Builder::new()
             .name("xmip-event-listener".to_string())
             .spawn(move || {
@@ -80,8 +92,10 @@ impl Drop for Listener {
             self.slot.unsubscribe(&self.hub);
         } else {
             self.slot.queue.close();
-            // A callback that panicked has already said so on its thread.
-            let _ = thread.join();
+            // Joined here, so the close record is handed over before the
+            // drop returns; a callback that panicked is told, with what it
+            // said.
+            joined(thread, "an Event listener's callback").unwrap_or_default();
         }
     }
 }

@@ -35,9 +35,11 @@
 //! JSON. Nothing here opens a connection.
 
 pub(crate) mod carriers;
+mod error;
 pub(crate) mod tap;
 mod unheard;
 
+pub use error::LinkError;
 pub use tap::Tap;
 
 use std::io::{Read, Write};
@@ -56,7 +58,7 @@ use xevent::{Event, EventError};
 pub const ALPN: &[u8] = b"xmip-event/1";
 
 /// One frame of the link.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame {
     /// Asking: the generation of the subscriptions, and the number and
     /// filter of each.
@@ -99,7 +101,8 @@ impl Frame {
         };
         let mut bytes = vec![kind];
         if !body.is_null() {
-            bytes.extend_from_slice(body.to_string().as_bytes());
+            serde_json::to_writer(&mut bytes, &body)
+                .map_err(|error| EventError::new(format!("an Event link frame: {error}")))?;
         }
         net::frame::append(out, &bytes).map_err(|failed| EventError::new(failed.message))
     }
@@ -142,7 +145,11 @@ impl Frame {
             ))),
             MISSED => serde_json::from_value(value)
                 .map(Self::Missed)
-                .map_err(|_| refused()),
+                .map_err(|error| {
+                    EventError::new(format!(
+                        "an Event link frame of kind {kind} that is not one: {error}"
+                    ))
+                }),
             _ => Err(EventError::new(format!(
                 "an Event link frame of kind {kind}"
             ))),
@@ -154,36 +161,34 @@ impl Frame {
 /// frames.
 ///
 /// # Errors
-/// The connection failed, or the frame is not one, in words.
-pub fn receive(reading: &mut impl Read) -> Result<Option<Frame>, String> {
-    match net::frame::read(reading) {
-        Ok(Some(bytes)) => Frame::read(&bytes)
-            .map(Some)
-            .map_err(|error| error.to_string()),
-        Ok(None) => Ok(None),
-        Err(failed) => Err(failed.message),
+/// The connection failed, or the frame is not one.
+pub fn receive(reading: &mut impl Read) -> Result<Option<Frame>, LinkError> {
+    match net::frame::read(reading)? {
+        Some(bytes) => Ok(Some(Frame::read(&bytes)?)),
+        None => Ok(None),
     }
 }
 
-/// `frames` written to `out` in one write, and flushed.
+/// `frames` written to `out` in one write, and flushed: gathered in
+/// `bytes`, a buffer the caller keeps from one batch to the next, so a
+/// link grows it once rather than on every batch.
 ///
 /// # Errors
-/// A frame the wire form refuses, or the write failed, in words.
-pub fn send(out: &mut impl Write, frames: &[Frame]) -> Result<(), String> {
-    let mut bytes = Vec::new();
+/// A frame the wire form refuses, or the write failed.
+pub fn send(out: &mut impl Write, frames: &[Frame], bytes: &mut Vec<u8>) -> Result<(), LinkError> {
+    bytes.clear();
     for frame in frames {
-        frame
-            .append(&mut bytes)
-            .map_err(|error| error.to_string())?;
+        frame.append(bytes)?;
     }
-    out.write_all(&bytes)
-        .and_then(|()| out.flush())
-        .map_err(|error| error.to_string())
+    out.write_all(bytes)?;
+    out.flush()?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use node::Stage;
+    use std::assert_matches;
     use xcore::PartyId;
 
     use super::*;
@@ -229,8 +234,8 @@ mod tests {
 
     #[test]
     fn what_is_not_a_frame_is_refused_in_words() {
-        assert!(Frame::read(&[]).is_err());
-        assert!(Frame::read(&[9, b'1']).is_err());
-        assert!(Frame::read(&[WANTED, b'"', b'x', b'"']).is_err());
+        assert_matches!(Frame::read(&[]), Err(_));
+        assert_matches!(Frame::read(&[9, b'1']), Err(_));
+        assert_matches!(Frame::read(&[WANTED, b'"', b'x', b'"']), Err(_));
     }
 }

@@ -18,6 +18,7 @@ use xcore::lock::Locked;
 use audit::keeper::later;
 use audit::program_audit::ProgramAudit;
 use context::AuthenticatedIdentity;
+use xcore::told::told;
 use xcore::{EventId, ExecutionPhase, PartyId, Severity};
 
 use crate::delivery::hub::Delivery;
@@ -27,6 +28,8 @@ use xevent::filter::Filter;
 /// A subscription's deliveries and refusals not yet recorded.
 #[derive(Default)]
 pub(crate) struct Deliveries {
+    /// Its writers add to it and take from it, each whole, so it is taken
+    /// whether or not a thread panicked holding it (`xcore::lock`).
     pending: Mutex<Pending>,
 }
 
@@ -171,12 +174,16 @@ pub(crate) fn kept(
     properties: BTreeMap<String, String>,
 ) {
     // The capability keeps it, or the operating system's log does; a record
-    // neither could keep is all this can lose, and the delivery stands.
-    let _ = audit.record(
+    // neither could keep is told, and the delivery stands.
+    let recorded = audit.record(
         action,
         ExecutionPhase::Finished,
         severity,
         Some(message),
         properties,
+    );
+    told(
+        recorded,
+        "an audit record neither the sink nor the system's log kept",
     );
 }

@@ -44,6 +44,8 @@
 //! removed by an operator, who would otherwise silence a node for every
 //! subscriber at once.
 
+#[cfg(feature = "sync")]
+mod error;
 pub mod link;
 #[cfg(feature = "sync")]
 mod plane;
@@ -52,5 +54,7 @@ mod serving;
 #[cfg(feature = "sync")]
 mod upstream;
 
+#[cfg(feature = "sync")]
+use error::SyncError;
 #[cfg(feature = "sync")]
 pub use plane::{Joining, Plane};

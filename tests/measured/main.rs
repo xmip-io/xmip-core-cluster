@@ -12,6 +12,10 @@
 //! - `latency.rs`: an Event crossing to another node adds well under a
 //!   millisecond, over the test cluster the sync tests stand up
 //!   (`tests/sync/test_cluster.rs`, shared, not copied).
+#![expect(
+    clippy::expect_used,
+    reason = "a test's helper: a failed expect is the test failing"
+)]
 
 #[path = "../sync/test_cluster.rs"]
 mod test_cluster;

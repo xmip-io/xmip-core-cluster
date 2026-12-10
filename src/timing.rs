@@ -55,7 +55,7 @@ pub const RETRY_MOST: Duration = Duration::from_secs(1);
 
 /// How often the members are read again when nothing says they changed:
 /// `[tuning] sync_follow`. A node told they changed reads them at once.
-pub const FOLLOW: Duration = Duration::from_secs(60);
+pub const FOLLOW: Duration = Duration::from_mins(1);
 
 /// Every bound the sync plane runs by.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

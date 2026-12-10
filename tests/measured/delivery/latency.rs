@@ -79,8 +79,9 @@ fn publish_apart(hub: &Hub, sent: &Mutex<Vec<Instant>>) -> Published {
         let event = Event::completed(Stage::Receive, Outcome::Success, node.as_str());
         sent.lock().expect("sent").push(Instant::now());
         let from = ProcessorTime::thread();
-        let _ = hub.publish(event);
+        let took = hub.publish(event);
         published.publishing.push(from.elapsed());
+        assert_eq!(took, 1, "the one subscription took it");
         spin(Duration::from_micros(100));
         published.rounds.beside();
     }
@@ -165,7 +166,8 @@ fn an_event_reaches_a_listener_within_a_millisecond() {
             .listen(move |_| {
                 let now = Instant::now();
                 let worked = left.map_or(Duration::ZERO, ProcessorTime::elapsed);
-                let _ = tell.send((now - sent.lock().expect("sent")[seen], worked));
+                tell.send((now - sent.lock().expect("sent")[seen], worked))
+                    .expect("the test hears it");
                 seen += 1;
                 left = Some(ProcessorTime::thread());
             })

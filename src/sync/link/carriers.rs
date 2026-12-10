@@ -14,14 +14,14 @@
 //! so a subscribe after it waits only the round trip.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use xcore::lock::Locked;
 
-use xcore::wake::{Revision, Wake};
+use xcore::wake::{Held, Revision, Watched};
 
 use crate::delivery::hub::Hub;
-use crate::sync::link::Frame;
+use crate::sync::link::{Frame, LinkError};
 
 /// The most a subscribe waits for a connected link to carry it: a node
 /// answering slower than this is slower than any healthy round trip, and
@@ -39,14 +39,15 @@ enum Carrying {
     Unreachable,
 }
 
-/// The links and their generations.
-#[derive(Default)]
+/// The links and their generations, waited on until they carry one. Each
+/// writer changes them in one statement, so they are taken whether or not
+/// a thread panicked holding them (`xcore::lock`).
+#[derive(Debug, Default)]
 pub(crate) struct Carriers {
-    state: Mutex<State>,
-    ready: Wake,
+    state: Watched<State>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct State {
     generation: u64,
     next_link: u64,
@@ -88,49 +89,44 @@ impl Carriers {
     /// `link`'s member is no longer followed.
     pub(crate) fn leave(&self, link: u64) {
         self.lock().links.remove(&link);
-        self.ready.notify_all();
+        self.state.notify_all();
     }
 
     /// Wait, up to [`SETTLE`], until every link that is made carries
     /// `generation`; whether they all do. A link being made asks for every
     /// generation as it is made, and one whose member cannot be reached is
-    /// not waited for.
+    /// not waited for. Every change of a link wakes the wait: [`SETTLE`]
+    /// only bounds it.
     pub(crate) fn settle(&self, generation: u64) -> bool {
-        let behind = |state: &mut State| {
+        let (_, ran_out) = self.lock().wait_timeout_while(SETTLE, |state| {
             state
                 .links
                 .values()
                 .any(|carrying| matches!(carrying, Carrying::Carries(at) if *at < generation))
-        };
-        let state = self.lock();
-        let (mut state, _) = self
-            .ready
-            .wait_timeout_while(&self.state, state, SETTLE, behind);
-        !behind(&mut state)
+        });
+        !ran_out
     }
 
     /// Wait, up to `most`, until none of `links` is being made: each made,
-    /// or its member unreachable.
+    /// or its member unreachable. One not made by then is waited for no
+    /// longer, and is said when it is unheard.
     pub(crate) fn made_all(&self, links: &[u64], most: Duration) {
-        let state = self.lock();
-        let _ = self
-            .ready
-            .wait_timeout_while(&self.state, state, most, |state| {
-                links
-                    .iter()
-                    .any(|link| state.links.get(link) == Some(&Carrying::Making))
-            });
+        let (_, _ran_out) = self.lock().wait_timeout_while(most, |state| {
+            links
+                .iter()
+                .any(|link| state.links.get(link) == Some(&Carrying::Making))
+        });
     }
 
     fn set(&self, link: u64, carrying: Carrying) {
         if let Some(held) = self.lock().links.get_mut(&link) {
             *held = carrying;
         }
-        self.ready.notify_all();
+        self.state.notify_all();
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.locked()
+    fn lock(&self) -> Held<'_, State> {
+        self.state.lock()
     }
 }
 
@@ -155,8 +151,8 @@ impl Hub {
     /// this answer.
     ///
     /// # Errors
-    /// It asked what only an asking node asks, in words.
-    pub fn answered(&self, link: u64, node: &str, frame: Frame) -> Result<bool, String> {
+    /// It asked what only an asking node asks ([`LinkError::Asked`]).
+    pub fn answered(&self, link: u64, node: &str, frame: Frame) -> Result<bool, LinkError> {
         match frame {
             Frame::Event(event) => {
                 self.deliver(&event);
@@ -175,7 +171,7 @@ impl Hub {
                 Ok(false)
             }
             Frame::Beat => Ok(false),
-            Frame::Wants(..) => Err("the node asked what only an asking node asks".to_string()),
+            Frame::Wants(..) => Err(LinkError::Asked),
         }
     }
 
