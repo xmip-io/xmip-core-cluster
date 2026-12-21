@@ -94,6 +94,7 @@ pub(crate) struct Slot {
     pub(crate) id: u64,
     pub(crate) subscriber: Subscriber,
     pub(crate) filter: Filter,
+    pub(crate) checks: AtomicU64,
     since_unix_nanos: i64,
     pub(crate) queue: Queue,
     /// Whether its close record was handed over ([`Slot::unsubscribe`]).
@@ -158,7 +159,7 @@ impl Hub {
         let gate = self.inner.gate.policies();
         let policies: Vec<&dyn Authorizer> = gate.iter().map(|policy| &**policy).collect();
         let decision = subscriber.authorized(&filter, &policies);
-        let about = described(&subscriber, &filter);
+        let mut about = described(&subscriber, &filter);
 
         if !decision.allowed() {
             let said = decision.to_string();
@@ -176,6 +177,7 @@ impl Hub {
             id: self.inner.next_slot.fetch_add(1, Ordering::Relaxed),
             subscriber: subscriber.clone(),
             filter,
+            checks: AtomicU64::new(0),
             since_unix_nanos: observe::now_unix_nanos(),
             queue: Queue::new(if capacity == 0 {
                 DEFAULT_CAPACITY
@@ -187,6 +189,7 @@ impl Hub {
         let generation = self.inner.change(|slots| slots.push(Arc::clone(&slot)));
         // Every node that is heard carries it before it is handed over.
         self.inner.carriers.settle(generation);
+        about.insert("subscription".into(), slot.id.to_string());
         record(
             &subscriber,
             "event.subscribe",
@@ -223,7 +226,10 @@ impl Hub {
     pub(crate) fn deliver(&self, event: &Arc<Event>) -> usize {
         self.slots()
             .iter()
-            .filter(|slot| slot.filter.matches(event))
+            .filter(|slot| {
+                slot.checks.fetch_add(1, Ordering::Relaxed);
+                slot.filter.matches(event)
+            })
             .filter(|slot| slot.queue.offer(event))
             .count()
     }
@@ -318,13 +324,7 @@ impl Slot {
         if let Some(inner) = hub.upgrade() {
             Hub { inner }.forget(self.id);
         }
-        record(
-            &self.subscriber,
-            "event.unsubscribe",
-            Severity::Information,
-            "closed",
-            described(&self.subscriber, &self.filter),
-        );
+        super::audit_trail::closed(self);
     }
 
     /// Whether its close record was handed over: nothing more is handed to
@@ -365,7 +365,7 @@ impl EventSubscription {
         if let Some(inner) = self.hub.upgrade() {
             delivery.unheard = Hub { inner }.unheard();
         }
-        self.deliveries.note(&self.subscriber, &delivery);
+        self.deliveries.note(&self.slot, &delivery);
         delivery
     }
 

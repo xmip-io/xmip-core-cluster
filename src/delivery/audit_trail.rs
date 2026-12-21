@@ -21,7 +21,7 @@ use context::AuthenticatedIdentity;
 use xcore::told::told;
 use xcore::{EventId, ExecutionPhase, PartyId, Severity};
 
-use crate::delivery::hub::Delivery;
+use crate::delivery::hub::{Delivery, Slot};
 use crate::delivery::subscriber::Subscriber;
 use xevent::filter::Filter;
 
@@ -37,13 +37,14 @@ pub(crate) struct Deliveries {
 struct Pending {
     delivered: Vec<EventId>,
     refused: u64,
+    checks: u64,
     queued: bool,
 }
 
 impl Deliveries {
     /// Note what one drain handed over, and hand a record of it to the
     /// keeper unless one is already waiting there.
-    pub(crate) fn note(self: &Arc<Self>, subscriber: &Subscriber, delivery: &Delivery) {
+    pub(crate) fn note(self: &Arc<Self>, slot: &Slot, delivery: &Delivery) {
         if delivery.events.is_empty() && delivery.refused == 0 {
             return;
         }
@@ -52,31 +53,39 @@ impl Deliveries {
             .delivered
             .extend(delivery.events.iter().map(|event| event.id));
         pending.refused += delivery.refused;
+        pending.checks = slot.checks.load(std::sync::atomic::Ordering::Relaxed);
         if std::mem::replace(&mut pending.queued, true) {
             return;
         }
         drop(pending);
 
         let deliveries = Arc::clone(self);
-        let audit = subscriber.audit.clone();
-        let party = subscriber.party();
-        later(move || deliveries.keep(&audit, party));
+        let audit = slot.subscriber.audit.clone();
+        let party = slot.subscriber.party();
+        let id = slot.id;
+        later(move || deliveries.keep(&audit, party, id));
     }
 
     /// Record everything noted so far, on the keeper's thread.
-    fn keep(&self, audit: &ProgramAudit, party: PartyId) {
-        let (delivered, refused) = {
+    fn keep(&self, audit: &ProgramAudit, party: PartyId, id: u64) {
+        let (delivered, refused, checks) = {
             let mut pending = self.pending.locked();
             pending.queued = false;
             (
                 std::mem::take(&mut pending.delivered),
                 std::mem::take(&mut pending.refused),
+                pending.checks,
             )
         };
         if !delivered.is_empty() {
             let ids: Vec<String> = delivered.iter().map(ToString::to_string).collect();
             let properties = BTreeMap::from([
                 ("party".to_string(), party.to_string()),
+                ("subscription".into(), id.to_string()),
+                (
+                    "xmip.performance.filter_checks_total".into(),
+                    checks.to_string(),
+                ),
                 ("count".to_string(), ids.len().to_string()),
                 ("events".to_string(), ids.join(" ")),
             ]);
@@ -93,6 +102,11 @@ impl Deliveries {
             let said = format!("{refused} matching Events refused: the queue held its capacity");
             let properties = BTreeMap::from([
                 ("party".to_string(), party.to_string()),
+                ("subscription".into(), id.to_string()),
+                (
+                    "xmip.performance.filter_checks_total".into(),
+                    checks.to_string(),
+                ),
                 ("count".to_string(), refused.to_string()),
             ]);
             kept(audit, "event.refuse", Severity::Warning, &said, properties);
@@ -112,6 +126,25 @@ pub(crate) fn described(subscriber: &Subscriber, filter: &Filter) -> BTreeMap<St
         ("identity".to_string(), subscriber.identity.to_string()),
     ]);
     about
+}
+
+/// Record the final count even for filters that never matched.
+pub(crate) fn closed(slot: &Slot) {
+    let mut about = described(&slot.subscriber, &slot.filter);
+    about.insert("subscription".into(), slot.id.to_string());
+    about.insert(
+        "xmip.performance.filter_checks_total".into(),
+        slot.checks
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .to_string(),
+    );
+    record(
+        &slot.subscriber,
+        "event.unsubscribe",
+        Severity::Information,
+        "closed",
+        about,
+    );
 }
 
 /// What a subscribe asks for, as audit properties: the scope it reaches, in

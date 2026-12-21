@@ -86,6 +86,17 @@ fn a_subscription_receives_what_it_matches_and_the_delivery_is_audited() {
     assert!(audit.contains("action = \"event.subscribe\""), "{audit}");
     assert!(audit.contains("action = \"event.deliver\""), "{audit}");
     assert!(audit.contains(&failed.id.to_string()), "{audit}");
+    assert!(
+        audit.contains("xmip.performance.filter_checks_total"),
+        "{audit}"
+    );
+    let query = audit::audit_query::AuditQuery::from_pairs([("category", "Performance")])
+        .expect("category");
+    let page = query.ask(audit::audit_entry::parse(audit.as_bytes()).entries);
+    assert_eq!(page.records.len(), 1);
+    let properties = &page.records[0].properties;
+    assert_eq!(properties["xmip.performance.filter_checks_total"], "2");
+    assert_eq!(properties["subscription"], subscription.id().to_string());
 
     drop(subscription);
     assert_eq!(hub.subscriptions(), 0, "dropping unsubscribes");
