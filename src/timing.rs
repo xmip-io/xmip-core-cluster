@@ -33,11 +33,6 @@ pub const CONNECTIONS: usize = 256;
 /// closed as it is accepted.
 pub const HANDSHAKES: usize = 32;
 
-/// How often a read waiting on the socket looks whether its side is
-/// ending: `[tuning] sync_watch`. An arriving byte wakes it at once; this
-/// bounds only how long an end waits for an idle connection.
-pub const WATCH: Duration = Duration::from_millis(50);
-
 /// The most a connect to a member waits: `[tuning] sync_connect`.
 pub const CONNECT: Duration = Duration::from_secs(2);
 
@@ -63,7 +58,6 @@ pub struct Timing {
     pub beat: Duration,
     pub silence: Duration,
     pub handshake: Duration,
-    pub watch: Duration,
     pub connect: Duration,
     pub write: Duration,
     pub retry: Duration,
@@ -81,7 +75,6 @@ impl Default for Timing {
             beat: BEAT,
             silence: SILENCE,
             handshake: HANDSHAKE,
-            watch: WATCH,
             connect: CONNECT,
             write: WRITE,
             retry: RETRY,
@@ -101,8 +94,8 @@ mod tests {
     fn the_defaults_are_the_constants() {
         let timing = Timing::default();
         assert_eq!(
-            [timing.beat, timing.silence, timing.handshake, timing.watch],
-            [BEAT, SILENCE, HANDSHAKE, WATCH]
+            [timing.beat, timing.silence, timing.handshake],
+            [BEAT, SILENCE, HANDSHAKE]
         );
         assert_eq!(
             [

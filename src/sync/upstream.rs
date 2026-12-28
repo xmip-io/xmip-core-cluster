@@ -18,6 +18,8 @@
 //! is unheard, and said to be (the hub's, and the node's audit).
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -28,6 +30,7 @@ use super::link::{self, ALPN};
 use crate::delivery::audit_trail::noted;
 use crate::delivery::hub::Hub;
 use audit::program_audit::ProgramAudit;
+use net::reads::{Cuts, Reads};
 use net::watched::Watched;
 use xcore::told::{joined, said as thrown_said};
 use xcore::wake::Revision;
@@ -52,6 +55,7 @@ pub(super) struct Upstream {
     pub(super) link: u64,
     signal: Arc<Revision>,
     stopping: Arc<AtomicBool>,
+    cuts: Arc<Cuts>,
     connecting: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -70,7 +74,10 @@ struct Ask {
     timing: Timing,
     signal: Arc<Revision>,
     stopping: Arc<AtomicBool>,
-    /// In a connect, which nothing can cut short.
+    /// What ends its link's reads, the handshake's among them.
+    cuts: Arc<Cuts>,
+    /// In a connect, which nothing can cut short: set before the end is
+    /// looked at, as the end is set before this is.
     connecting: Arc<AtomicBool>,
     audit: ProgramAudit,
     /// What the member's silence is counted on.
@@ -105,6 +112,7 @@ impl Upstream {
         let signal = Arc::new(Revision::default());
         hub.watch(&signal);
         let stopping = Arc::new(AtomicBool::new(false));
+        let cuts = Arc::<Cuts>::default();
         let connecting = Arc::new(AtomicBool::new(false));
         let link = hub.link_joined();
         let ask = Ask {
@@ -118,6 +126,7 @@ impl Upstream {
             timing,
             signal: Arc::clone(&signal),
             stopping: Arc::clone(&stopping),
+            cuts: Arc::clone(&cuts),
             connecting: Arc::clone(&connecting),
             audit: audit.clone(),
             clock: Arc::clone(clock),
@@ -134,6 +143,7 @@ impl Upstream {
             link,
             signal,
             stopping,
+            cuts,
             connecting,
             thread: Some(thread),
         })
@@ -157,9 +167,10 @@ impl Upstream {
         }
     }
 
-    /// The link's thread asked to end.
+    /// The link's thread asked to end, and the link's reads ended.
     fn end(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        self.cuts.end();
         self.signal.raise();
     }
 }
@@ -205,53 +216,36 @@ impl Ask {
     /// it breaks or the member is no longer followed.
     fn link(&self) -> Ended {
         let timing = self.timing;
+        let unfollowed = || Ended::Ended("this node stopped following it".to_string());
         self.connecting.store(true, Ordering::SeqCst);
+        if self.stopping.load(Ordering::SeqCst) {
+            return unfollowed();
+        }
         let connected = net::connect(self.address.as_str(), Some(timing.connect));
         self.connecting.store(false, Ordering::SeqCst);
-        if self.stopping.load(Ordering::SeqCst) {
-            return Ended::Ended("this node stopped following it".to_string());
-        }
         let made = connected
             .map_err(SyncError::from)
-            .and_then(|tcp| {
-                tcp.set_nodelay(true)
-                    .and_then(|()| tcp.set_read_timeout(Some(timing.handshake)))
-                    .and_then(|()| tcp.set_write_timeout(Some(timing.write)))?;
-                tls::client_with(&self.host, tcp, Arc::clone(&self.config)).map_err(SyncError::from)
-            })
-            .and_then(|guarded| tls::duplex::split(guarded).map_err(SyncError::from))
-            .and_then(|split| {
-                split
-                    .reading
-                    .socket()
-                    .set_read_timeout(Some(timing.watch))?;
-                Ok(split)
-            });
-        let split = match made {
-            Ok(split) if split.agreed.as_deref() == Some(ALPN) => split,
+            .and_then(|tcp| self.handshaken(tcp));
+        if self.stopping.load(Ordering::SeqCst) {
+            return unfollowed();
+        }
+        let (split, reads) = match made {
+            Ok(made) if made.0.agreed.as_deref() == Some(ALPN) => made,
             Ok(_) => return Ended::NotMade(SyncError::NotAgreed),
             Err(reason) => return Ended::NotMade(reason),
         };
         self.hub.link_made(self.link);
-        let closing = Arc::new(AtomicBool::new(false));
+        let closing = reads.cut();
         let broke: Arc<Mutex<Option<String>>> = Arc::default();
         let reading = {
-            let (closing, broke) = (Arc::clone(&closing), Arc::clone(&broke));
-            let (hub, signal, stopping) = (
-                self.hub.clone(),
-                Arc::clone(&self.signal),
-                Arc::clone(&self.stopping),
-            );
+            let broke = Arc::clone(&broke);
+            let (hub, signal) = (self.hub.clone(), Arc::clone(&self.signal));
             let (link, node, audit) = (self.link, self.member.node.clone(), self.audit.clone());
             let (reading, now) = (split.reading, xcore::clock::reading(&self.clock));
             std::thread::Builder::new()
                 .name("xmip-event-upstream-read".to_string())
                 .spawn(move || {
-                    let mut watched = Watched::new(
-                        reading,
-                        || closing.load(Ordering::SeqCst) || stopping.load(Ordering::SeqCst),
-                        now,
-                    );
+                    let mut watched = Watched::new(reading, reads, now);
                     watched.silence = Some(timing.silence);
                     let reason = hear(&hub, link, &node, &audit, &mut watched);
                     *broke.locked() = Some(reason);
@@ -286,10 +280,32 @@ impl Ask {
             }
             self.signal.wait(seen, timing.beat);
         };
-        closing.store(true, Ordering::SeqCst);
+        closing.end();
         out.close();
         joined(reading, "a member's link, reading").unwrap_or_default();
         Ended::Ended(reason)
+    }
+
+    /// The handshake on `tcp`, its reads the stop's to end from here on, and
+    /// each after it waiting for the member within its silence.
+    fn handshaken(&self, tcp: TcpStream) -> Result<(tls::duplex::MadeSplit, Reads), SyncError> {
+        let timing = self.timing;
+        tcp.set_nodelay(true)
+            .and_then(|()| tcp.set_read_timeout(Some(timing.handshake)))
+            .and_then(|()| tcp.set_write_timeout(Some(timing.write)))?;
+        let reads = Reads::of(&tcp)?;
+        self.cuts.take(&reads);
+        let handshake = || {
+            let guarded = tls::client_with(&self.host, tcp, Arc::clone(&self.config))?;
+            tls::duplex::split(guarded)
+        };
+        let split = reads
+            .waited(handshake)
+            .ok_or_else(|| std::io::Error::from(ErrorKind::ConnectionAborted))??;
+        let silent_after = net::watched::timeout(timing.silence);
+        let socket = split.reading.socket();
+        socket.set_read_timeout(Some(silent_after))?;
+        Ok((split, reads))
     }
 
     /// The member is not heard, for `reason`: said once, when it stops

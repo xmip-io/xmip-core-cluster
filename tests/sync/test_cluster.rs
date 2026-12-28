@@ -171,12 +171,18 @@ impl TestNode {
         Self::joined(name, listener, (identity, membership), Timing::default())
     }
 
-    /// Node `name` joins alone, on a sync listener of its own bounded by
-    /// `timing`: a member of no roster, so nothing links to it but a test.
+    /// Node `name` joins on a sync listener of its own by `timing`,
+    /// following `roster`'s members and none of them itself, so nothing
+    /// links to it but a test.
     #[must_use]
-    pub(crate) fn join_timed(name: &str, authority: &Authority, timing: Timing) -> Self {
+    pub(crate) fn join_timed(
+        name: &str,
+        authority: &Authority,
+        roster: &Arc<Roster>,
+        timing: Timing,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a sync listener");
-        let membership: Arc<dyn Membership> = Arc::new(Roster::default());
+        let membership: Arc<dyn Membership> = Arc::<Roster>::clone(roster);
         Self::joined(name, listener, (authority.identity(), membership), timing)
     }
 

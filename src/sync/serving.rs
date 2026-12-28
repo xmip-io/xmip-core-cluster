@@ -36,7 +36,8 @@ use super::link::{self, ALPN, Tap};
 use crate::delivery::audit_trail::noted;
 use crate::delivery::hub::Hub;
 use audit::program_audit::ProgramAudit;
-use net::accepting::{Counts, Limits, Refused, Taken};
+use net::accepting::{Accepting, Counts, Door, Limits, Refused, Shuts, Taken};
+use net::reads::{Cuts, Reads};
 use net::watched::Watched;
 use xcore::told::{joined, said as thrown_said};
 use xcore::{Clock, Severity};
@@ -69,6 +70,8 @@ struct Serve {
     config: Arc<tls::ServerConfig>,
     timing: Timing,
     stopping: AtomicBool,
+    /// What ends every link's reads as it stops.
+    cuts: Cuts,
     audit: ProgramAudit,
     clock: Arc<dyn Clock>,
     counts: Counts,
@@ -76,9 +79,9 @@ struct Serve {
 
 /// The sync listener, serving until it is stopped.
 pub(super) struct Serving {
-    address: SocketAddr,
+    shuts: Shuts,
     serve: Arc<Serve>,
-    accepting: Option<JoinHandle<()>>,
+    accepting: Option<Accepting<()>>,
     served: Served,
 }
 
@@ -88,12 +91,13 @@ impl Serving {
     pub(super) fn start(given: Serves<'_>, listener: TcpListener) -> Result<Self, SyncError> {
         let (hub, identity, timing, audit, clock) = given;
         let config = tls::alpn::selecting(identity.server()?, &[ALPN]);
-        let address = listener.local_addr()?;
+        let (door, shuts) = Door::of(listener)?;
         let serve = Arc::new(Serve {
             hub: hub.clone(),
             config: Arc::new(config),
             timing: *timing,
             stopping: AtomicBool::new(false),
+            cuts: Cuts::default(),
             audit: audit.clone(),
             clock: Arc::clone(clock),
             counts: Counts::new(Limits {
@@ -105,12 +109,12 @@ impl Serving {
         let served: Served = Arc::default();
         let accepting = {
             let (serve, served) = (Arc::clone(&serve), Arc::clone(&served));
-            std::thread::Builder::new()
-                .name("xmip-event-accept".to_string())
-                .spawn(move || accept(&listener, &serve, &served))?
+            net::accepting::started("xmip-event-accept", move || {
+                accept(&door, &serve, &served);
+            })?
         };
         Ok(Self {
-            address,
+            shuts,
             serve,
             accepting: Some(accepting),
             served,
@@ -118,21 +122,20 @@ impl Serving {
     }
 
     pub(super) const fn address(&self) -> SocketAddr {
-        self.address
+        self.shuts.address()
     }
 
-    /// Stop: nothing accepted after, every link ended, every thread
-    /// finished.
+    /// Stop: nothing accepted after, every link's reads ended
+    /// (`net::reads`), every thread finished.
     ///
     /// # Errors
     /// The accepting thread panicked: what it said. A link's thread that
     /// panicked is told as it is joined, one of many.
     pub(super) fn stop(&mut self) -> Result<(), SyncError> {
-        self.serve.stopping.store(true, Ordering::SeqCst);
-        let address = self.address;
-        // Knocked until it has heard (`net::accepting`).
+        self.end();
+        // Its door is shut until the accept has heard (`net::accepting`).
         let accepted = self.accepting.take().map_or(Ok(()), |accepting| {
-            net::accepting::woken(accepting, WAKE, || net::accepting::knock(address, WAKE))
+            net::accepting::woken(accepting, WAKE, || self.shuts.shut(WAKE))
                 .map_err(|thrown| SyncError::Panicked("the sync listener", thrown_said(&*thrown)))
         });
         let served = std::mem::take(&mut *self.served.locked());
@@ -141,19 +144,27 @@ impl Serving {
         }
         accepted
     }
+
+    /// The listener told it stops and every link's reads ended, nothing
+    /// waited for: [`Serving::stop`] follows.
+    fn end(&self) {
+        self.serve.stopping.store(true, Ordering::SeqCst);
+        self.serve.cuts.end();
+    }
 }
 
 impl Drop for Serving {
     /// Asks only: a listener not stopped ([`Serving::stop`]) is told to
-    /// stop and its accept woken by one knock; its threads end on their
-    /// own.
+    /// stop, its links' reads ended and its door shut once; its
+    /// threads end on their own.
     fn drop(&mut self) {
+        self.serve.cuts.end();
         if !self.serve.stopping.swap(true, Ordering::SeqCst)
             && self.accepting.is_some()
-            && !net::accepting::knock(self.address, WAKE)
+            && !self.shuts.shut(WAKE)
         {
             xcore::told::told::<(), _>(
-                Err("no knock was heard"),
+                Err("its door could not be shut"),
                 "the sync listener, dropped unstopped",
             );
         }
@@ -162,10 +173,10 @@ impl Drop for Serving {
 
 /// Each connection accepted answered on a thread of its own, within the
 /// listener's counts: one past them closed as it is accepted.
-fn accept(listener: &TcpListener, serve: &Arc<Serve>, served: &Served) {
+fn accept(door: &Door, serve: &Arc<Serve>, served: &Served) {
     net::accepting::each(
         // bounded: a sync listener waits as long as its node runs; a stop wakes it
-        || listener.accept(),
+        || door.accept(),
         || serve.stopping.load(Ordering::SeqCst),
         |(connection, peer)| {
             let taken = match serve.counts.take() {
@@ -210,13 +221,17 @@ fn answer(connection: TcpStream, peer: SocketAddr, taken: Taken, serve: &Arc<Ser
         within,
     } = taken;
     let timing = serve.timing;
-    let stopped = || serve.stopping.load(Ordering::SeqCst);
+    let reads = match Reads::of(&connection) {
+        Ok(reads) => reads,
+        Err(error) => return said(serve, peer, Severity::Warning, &format!("refused: {error}")),
+    };
+    serve.cuts.take(&reads);
     let split = connection
         .set_nodelay(true)
         .map_err(|error| error.to_string())
         .and_then(|()| tls::server(connection, Arc::clone(&serve.config)).map_err(|e| e.message))
         .and_then(|mut guarded| {
-            tls::bounded::handshaken(&mut guarded, within, (timing.watch, &stopped))
+            tls::bounded::handshaken(&mut guarded, within, &reads)
                 .map_err(|unanswered| tls::TlsError::from(unanswered).message)?;
             drop(handshake);
             let written = guarded.sock.set_write_timeout(Some(timing.write));
@@ -224,8 +239,9 @@ fn answer(connection: TcpStream, peer: SocketAddr, taken: Taken, serve: &Arc<Ser
             tls::duplex::split(guarded).map_err(|e| e.message)
         })
         .and_then(|split| {
-            let watched = split.reading.socket().set_read_timeout(Some(timing.watch));
-            watched.map(|()| split).map_err(|error| error.to_string())
+            // The peer may ask nothing for as long as it likes.
+            let unbounded = split.reading.socket().set_read_timeout(None);
+            unbounded.map(|()| split).map_err(|error| error.to_string())
         });
     let split = match split {
         Ok(split) if split.agreed.as_deref() == Some(ALPN) => split,
@@ -250,22 +266,21 @@ fn answer(connection: TcpStream, peer: SocketAddr, taken: Taken, serve: &Arc<Ser
 
     let tap = serve.hub.tap();
     let out = Arc::new(Mutex::new(split.writing));
-    let ending = Arc::new(AtomicBool::new(false));
     let writing = {
-        let (tap, out, ending) = (Arc::clone(&tap), Arc::clone(&out), Arc::clone(&ending));
+        let (tap, out, ending) = (Arc::clone(&tap), Arc::clone(&out), reads.cut());
         std::thread::Builder::new()
             .name("xmip-event-link-write".to_string())
             .spawn(move || {
                 let reason = carry(&tap, &out, timing.beat);
-                ending.store(true, Ordering::SeqCst);
+                ending.end();
                 out.locked().close();
                 reason
             })
     };
     let reason = match writing {
         Ok(writing) => {
-            let heard = listen(serve, &tap, &out, split.reading, &ending);
-            ending.store(true, Ordering::SeqCst);
+            let mut watched = Watched::new(split.reading, reads, || serve.clock.monotonic_nanos());
+            let heard = listen(&tap, &out, &mut watched);
             serve.hub.untap(&tap);
             let wrote = joined(writing, "a sync link's writing thread").unwrap_or_default();
             if wrote.is_empty() { heard } else { wrote }
@@ -283,21 +298,10 @@ fn answer(connection: TcpStream, peer: SocketAddr, taken: Taken, serve: &Arc<Ser
 
 /// Read what the peer asks until it, or this side, ends, and answer it;
 /// why it ended.
-fn listen<W: Write>(
-    serve: &Serve,
-    tap: &Tap,
-    out: &Mutex<W>,
-    reading: impl Read,
-    ending: &AtomicBool,
-) -> String {
-    let mut watched = Watched::new(
-        reading,
-        || serve.stopping.load(Ordering::SeqCst) || ending.load(Ordering::SeqCst),
-        || serve.clock.monotonic_nanos(),
-    );
+fn listen<W: Write>(tap: &Tap, out: &Mutex<W>, reading: &mut impl Read) -> String {
     let mut bytes = Vec::new();
     loop {
-        match link::receive(&mut watched) {
+        match link::receive(reading) {
             Ok(Some(frame)) => {
                 let answered = tap
                     .asked(frame)

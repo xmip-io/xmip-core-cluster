@@ -31,9 +31,8 @@ ADR-0067).
   (ADR-0056 and `deployment-model.md` section 3, amendments 2026-11-13).
 - **`Timing`** — every bound the sync plane keeps, each a `[tuning]` key
   per cluster and per node (`sync_beat`, `sync_silence`, `sync_handshake`,
-  `sync_watch`, `sync_connect`, `sync_write`, `sync_retry`,
-  `sync_retry_most`, `sync_follow`, `sync_connections`,
-  `sync_handshakes`), its defaults the constants in `timing.rs`.
+  `sync_connect`, `sync_write`, `sync_retry`, `sync_retry_most`,
+  `sync_follow`, `sync_connections`, `sync_handshakes`), its defaults the constants in `timing.rs`.
 
 All of that is the crate's pure part: it opens no socket, starts no thread
 and reads no clock, so `xmip-core-configure` and `xmip-core-persist` take
@@ -175,7 +174,9 @@ of Xmip's own parts is (`net::accepting`, `tls::bounded`): at most
 handshake (32), a connection past either closed as it is accepted and the
 first of a run told to the node's audit, each handshake done within
 `sync_handshake` in all, however it is read, and a failed accept asked
-again after a pause (ADR-0031, amendment 2026-12-02). No node joins the
+again after a pause (ADR-0031, amendment 2026-12-02). A node that leaves
+the plane ends every connection's reads at once (`net::reads`; ADR-0018,
+amendment 2026-12-28; `tests/measured/stopped.rs`). No node joins the
 sync plane from its configuration yet: the runtime reads the `sync_` keys
 and holds them. Held by `tests/sync.rs` (nodes in this
 process) and `tests/sync_process.rs` (nodes in processes of their own,

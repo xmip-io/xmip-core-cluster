@@ -11,7 +11,9 @@
 //!   waiting drain at once;
 //! - `latency.rs`: an Event crossing to another node adds well under a
 //!   millisecond, over the test cluster the sync tests stand up
-//!   (`tests/sync/test_cluster.rs`, shared, not copied).
+//!   (`tests/sync/test_cluster.rs`, shared, not copied);
+//! - `stopped`: a node leaving the sync plane ends its links within a
+//!   millisecond beyond the threads its stop wakes.
 #![expect(
     clippy::expect_used,
     reason = "a test's helper: a failed expect is the test failing"
@@ -22,3 +24,4 @@ mod test_cluster;
 
 mod delivery;
 mod latency;
+mod stopped;

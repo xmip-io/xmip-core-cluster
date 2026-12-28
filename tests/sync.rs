@@ -190,7 +190,13 @@ fn a_member_naming_no_sync_listener_is_unheard_and_said_why() {
 #[test]
 fn a_member_silent_for_its_silence_on_the_nodes_clock_is_unheard() {
     let (authority, roster) = (Authority::new(), Arc::new(Roster::default()));
-    let one = TestNode::join(&name(0), &authority, &roster);
+    // Short, so the socket looks at the clock again and again while it stands.
+    let silence = Duration::from_millis(20);
+    let timing = Timing {
+        silence,
+        ..Timing::default()
+    };
+    let one = TestNode::join_timed(&name(0), &authority, &roster, timing);
     roster.add(Member {
         node: node(&name(1)),
         address: Some(silent_member(&authority)),
@@ -200,20 +206,16 @@ fn a_member_silent_for_its_silence_on_the_nodes_clock_is_unheard() {
         stopped: None,
     });
     TestNode::follow(&[&one]);
-    // Linked, and heard while the node's clock stands, though it beats not.
-    assert_eq!(one.hub.unheard(), Vec::new());
+    // Linked, and heard while the node's clock stands, though it beats not
+    // for many times its silence by the operating system's.
+    assert!(!until(silence * 10, || !one.hub.unheard().is_empty()));
 
-    // Stepped past its silence at every look, as the link's reading thread
-    // may begin its watch after the first; taken for silent long before
-    // the operating system's clock could pass it.
-    let silence = Timing::default().silence;
-    let began = Instant::now();
-    let taken = until(WITHIN, || {
+    // Stepped past its silence, as often as it is looked at, since the
+    // link's reading thread may begin its watch after the first.
+    assert!(until(WITHIN, || {
         one.clock.pass(silence);
         !one.hub.unheard().is_empty()
-    });
-    let waited = began.elapsed();
-    assert!(taken && waited < silence, "taken {taken} after {waited:?}");
+    }));
     let unheard = one.hub.unheard();
     assert_eq!(unheard[0].node, node(&name(1)));
     assert!(
@@ -286,7 +288,7 @@ fn the_sync_listener_closes_a_connection_past_its_counts_and_cuts_a_dribbled_han
         handshake: within,
         ..Timing::default()
     };
-    let one = TestNode::join_timed(&name(0), &authority, timing);
+    let one = TestNode::join_timed(&name(0), &authority, &Arc::default(), timing);
     let at = one.plane.as_ref().expect("joined").address();
     // Before the connects: the listener's deadline runs from each accept.
     let began = Instant::now();
@@ -309,7 +311,7 @@ fn the_sync_listener_closes_a_connection_past_its_counts_and_cuts_a_dribbled_han
         handshakes: 1,
         ..Timing::default()
     };
-    let two = TestNode::join_timed(&name(1), &authority, timing);
+    let two = TestNode::join_timed(&name(1), &authority, &Arc::default(), timing);
     let at = two.plane.as_ref().expect("joined").address();
     let mut first = silent(at, short);
     let mut second = silent(at, WITHIN);

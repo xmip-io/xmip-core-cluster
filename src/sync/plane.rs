@@ -165,12 +165,13 @@ impl Plane {
     /// else is stopped all the same, and a second such thread is told.
     pub fn stop(mut self) -> Result<(), ClusterError> {
         self.end();
+        // The links others made end beside those this node made, not after.
+        let served = self.serving.stop();
         let followed = self.thread.take().map_or(Ok(()), |thread| {
             thread.join().map_err(|thrown| {
                 SyncError::Panicked("the following of the members", thrown_said(&*thrown))
             })
         });
-        let served = self.serving.stop();
         let stopped = match followed {
             Ok(()) => served,
             Err(failed) => {
