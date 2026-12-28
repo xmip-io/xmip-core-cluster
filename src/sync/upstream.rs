@@ -53,8 +53,11 @@ pub(super) type Following<'a> = (
 pub(super) struct Upstream {
     hub: Hub,
     pub(super) link: u64,
+    /// The member, by its scope.
+    node: String,
     signal: Arc<Revision>,
     stopping: Arc<AtomicBool>,
+    saying: Arc<Mutex<()>>,
     cuts: Arc<Cuts>,
     connecting: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -74,6 +77,9 @@ struct Ask {
     timing: Timing,
     signal: Arc<Revision>,
     stopping: Arc<AtomicBool>,
+    /// Held as the link says its member unheard, and as it is told to end:
+    /// one told to end says nothing of its member any more.
+    saying: Arc<Mutex<()>>,
     /// What ends its link's reads, the handshake's among them.
     cuts: Arc<Cuts>,
     /// In a connect, which nothing can cut short: set before the end is
@@ -112,6 +118,8 @@ impl Upstream {
         let signal = Arc::new(Revision::default());
         hub.watch(&signal);
         let stopping = Arc::new(AtomicBool::new(false));
+        let saying = Arc::<Mutex<()>>::default();
+        let node = member.node.clone();
         let cuts = Arc::<Cuts>::default();
         let connecting = Arc::new(AtomicBool::new(false));
         let link = hub.link_joined();
@@ -126,6 +134,7 @@ impl Upstream {
             timing,
             signal: Arc::clone(&signal),
             stopping: Arc::clone(&stopping),
+            saying: Arc::clone(&saying),
             cuts: Arc::clone(&cuts),
             connecting: Arc::clone(&connecting),
             audit: audit.clone(),
@@ -141,12 +150,28 @@ impl Upstream {
         Ok(Self {
             hub: hub.clone(),
             link,
+            node,
             signal,
             stopping,
+            saying,
             cuts,
             connecting,
             thread: Some(thread),
         })
+    }
+
+    /// No longer follow the member: the link told to end, and the member no
+    /// longer missing, before this returns — so what a new link to it says
+    /// stands. Waits for nothing but the hub; the link's thread is waited
+    /// for by [`Upstream::stop`].
+    pub(super) fn unfollow(&self) {
+        self.end();
+        // A member that left is not missing.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a member no longer followed is heard whether or not it was unheard"
+        )]
+        let _ = self.hub.heard(&self.node);
     }
 
     /// End the link and its thread; once it returns, the link has left the
@@ -169,7 +194,9 @@ impl Upstream {
 
     /// The link's thread asked to end, and the link's reads ended.
     fn end(&self) {
+        let saying = self.saying.locked();
         self.stopping.store(true, Ordering::SeqCst);
+        drop(saying);
         self.cuts.end();
         self.signal.raise();
     }
@@ -204,12 +231,6 @@ impl Ask {
                 }
             }
         }
-        // No longer followed: a member that left is not missing.
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a member no longer followed is heard whether or not it was unheard"
-        )]
-        let _ = self.hub.heard(&self.member.node);
     }
 
     /// Make the link, carry the filters, and hand on what crosses, until
@@ -309,10 +330,14 @@ impl Ask {
     }
 
     /// The member is not heard, for `reason`: said once, when it stops
-    /// being heard.
+    /// being heard, and never once the link was told to end.
     fn unheard(&self, reason: &str) {
         self.hub.link_unreachable(self.link);
-        if self.hub.not_heard(&self.by, &self.member.node, reason) {
+        let saying = self.saying.locked();
+        let first = !self.stopping.load(Ordering::SeqCst)
+            && self.hub.not_heard(&self.by, &self.member.node, reason);
+        drop(saying);
+        if first {
             said(
                 &self.audit,
                 &self.member.node,

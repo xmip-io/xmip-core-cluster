@@ -63,8 +63,8 @@ impl Queue {
             return false;
         }
         if state.events.len() >= self.capacity {
-            state.refused += 1;
-            state.missed += 1;
+            state.refused = state.refused.saturating_add(1);
+            state.missed = state.missed.saturating_add(1);
             return false;
         }
         state.events.push_back(Arc::clone(event));
@@ -74,11 +74,12 @@ impl Queue {
     }
 
     /// Count `count` Events refused elsewhere for this queue — on the way
-    /// to it from another node — as a full queue counts its own.
+    /// to it from another node — as a full queue counts its own. The count
+    /// is what that node says, so each total stops at the most it holds.
     pub(crate) fn refused_elsewhere(&self, count: u64) {
         let mut state = self.state();
-        state.refused += count;
-        state.missed += count;
+        state.refused = state.refused.saturating_add(count);
+        state.missed = state.missed.saturating_add(count);
         drop(state);
         self.state.notify_one();
     }
@@ -135,5 +136,22 @@ impl Queue {
     /// What the queue holds and has done, read under its lock.
     pub(crate) fn state(&self) -> Held<'_, State> {
         self.state.lock()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Another node says how many Events it refused for this queue.
+    #[test]
+    fn a_missed_count_past_what_a_count_holds_stops_at_the_most() {
+        let queue = Queue::new(1);
+        queue.refused_elsewhere(u64::MAX - 1);
+        queue.refused_elsewhere(u64::MAX - 1);
+        assert_eq!(queue.state().missed, u64::MAX);
+        assert_eq!(queue.take(Duration::ZERO, 1).refused, u64::MAX);
+        queue.refused_elsewhere(1);
+        assert_eq!(queue.state().missed, u64::MAX);
     }
 }

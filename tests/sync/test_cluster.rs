@@ -168,7 +168,24 @@ impl TestNode {
         identity: tls::Identity,
         membership: Arc<dyn Membership>,
     ) -> Self {
-        Self::joined(name, listener, (identity, membership), Timing::default())
+        let clock = Arc::new(Stepped::default());
+        let timed = (Timing::default(), Arc::clone(&clock) as Arc<dyn Clock>);
+        Self::joined(name, listener, (identity, membership), (timed, clock))
+    }
+
+    /// As [`Self::join_timed`] by the default timing, its plane told the
+    /// time by `clock`.
+    #[must_use]
+    pub(crate) fn join_clocked(
+        name: &str,
+        authority: &Authority,
+        roster: &Arc<Roster>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a sync listener");
+        let membership: Arc<dyn Membership> = Arc::<Roster>::clone(roster);
+        let timed = ((Timing::default(), clock), Arc::default());
+        Self::joined(name, listener, (authority.identity(), membership), timed)
     }
 
     /// Node `name` joins on a sync listener of its own by `timing`,
@@ -183,19 +200,21 @@ impl TestNode {
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a sync listener");
         let membership: Arc<dyn Membership> = Arc::<Roster>::clone(roster);
-        Self::joined(name, listener, (authority.identity(), membership), timing)
+        let clock = Arc::new(Stepped::default());
+        let timed = (timing, Arc::clone(&clock) as Arc<dyn Clock>);
+        let identity = authority.identity();
+        Self::joined(name, listener, (identity, membership), (timed, clock))
     }
 
     fn joined(
         name: &str,
         listener: TcpListener,
         (identity, membership): (tls::Identity, Arc<dyn Membership>),
-        timing: Timing,
+        ((timing, told), clock): ((Timing, Arc<dyn Clock>), Arc<Stepped>),
     ) -> Self {
         let hub = Hub::new(Vec::new());
         let folder = Folder::new(&format!("cluster-sync-{name}"));
         let audit = ProgramAudit::new("xmip-core-cluster tests", Some(FileSink::new(&*folder)));
-        let clock = Arc::new(Stepped::default());
         let plane = Plane::join(
             &hub,
             Joining {
@@ -205,7 +224,7 @@ impl TestNode {
                 membership,
                 timing,
                 audit: audit.clone(),
-                clock: Arc::clone(&clock) as Arc<dyn Clock>,
+                clock: told,
             },
         )
         .expect("joined");

@@ -52,7 +52,7 @@ impl Deliveries {
         pending
             .delivered
             .extend(delivery.events.iter().map(|event| event.id));
-        pending.refused += delivery.refused;
+        pending.refused = pending.refused.saturating_add(delivery.refused);
         pending.checks = slot.checks.load(std::sync::atomic::Ordering::Relaxed);
         if std::mem::replace(&mut pending.queued, true) {
             return;

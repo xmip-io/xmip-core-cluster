@@ -15,7 +15,9 @@ mod test_cluster;
 
 use std::collections::BTreeSet;
 use std::net::TcpListener;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use net::fixture::holding::{Dribbling, closed, silent};
@@ -23,6 +25,8 @@ use node::Capability;
 use test_cluster::{
     Authority, Roster, TestNode, drained, failures, name, node, silent_member, until,
 };
+use xcore::lock::Locked;
+use xcore::{Clock, SystemClock};
 use xevent::filter::Filter;
 use xevent::outcome::Outcome;
 use xmip_core_cluster::{Member, Timing};
@@ -253,6 +257,67 @@ fn a_node_that_joins_is_followed_and_one_that_leaves_is_not_missing() {
     assert!(
         one.hub.unheard().is_empty(),
         "a member that left is not missing"
+    );
+}
+
+/// A Clock that holds the thread reading a link the first time it asks once
+/// armed, until told to go on, or, untold, once `WITHIN` passed.
+struct Holding {
+    armed: AtomicBool,
+    held: SyncSender<()>,
+    go: Mutex<Receiver<()>>,
+    told: AtomicBool,
+}
+
+impl Clock for Holding {
+    fn unix_timestamp_nanos(&self) -> i128 {
+        SystemClock.unix_timestamp_nanos()
+    }
+
+    fn monotonic_nanos(&self) -> i128 {
+        let reading = std::thread::current().name() == Some("xmip-event-upstream-read");
+        if reading && self.armed.swap(false, Ordering::SeqCst) {
+            self.held.send(()).expect("the test listens");
+            let told = self.go.locked().recv_timeout(WITHIN).is_ok();
+            self.told.store(told, Ordering::SeqCst);
+        }
+        SystemClock.monotonic_nanos()
+    }
+}
+
+#[test]
+fn a_link_slow_to_end_holds_up_nobody_who_asks_for_the_members() {
+    let (authority, roster) = (Authority::new(), Arc::new(Roster::default()));
+    let one = TestNode::join(&name(0), &authority, &roster);
+    let ((held, holding), (go, let_go)) = (sync_channel(1), sync_channel(1));
+    let clock = Arc::new(Holding {
+        armed: AtomicBool::new(false),
+        held,
+        go: Mutex::new(let_go),
+        told: AtomicBool::new(false),
+    });
+    let told = Arc::<Holding>::clone(&clock);
+    let two = TestNode::join_clocked(&name(1), &authority, &roster, told);
+    let plane = two.plane.as_ref().expect("joined");
+    plane.follow();
+    let _heard = two.subscribe(2, failures());
+    assert_eq!(plane.members().len(), 1);
+
+    // The link's reading held in what the next Event wakes, so the link
+    // cannot end; and its member gone meanwhile.
+    clock.armed.store(true, Ordering::SeqCst);
+    one.raise(Outcome::Failure);
+    holding.recv_timeout(WITHIN).expect("the link reads");
+    roster.remove(&node(&name(0)));
+    std::thread::scope(|scope| {
+        let followed = scope.spawn(|| plane.follow());
+        assert!(until(WITHIN, || plane.members().is_empty()), "it left");
+        go.send(()).expect("told");
+        followed.join().expect("followed");
+    });
+    assert!(
+        clock.told.load(Ordering::SeqCst),
+        "told while its link ended"
     );
 }
 

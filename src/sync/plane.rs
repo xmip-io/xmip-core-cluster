@@ -209,6 +209,9 @@ impl Follow {
             self.signal.wait(seen, self.timing.follow);
         }
         let upstreams = std::mem::take(&mut *self.upstreams.locked());
+        for (_, upstream) in upstreams.values() {
+            upstream.unfollow();
+        }
         for (_, upstream) in upstreams.into_values() {
             told(
                 upstream.stop(),
@@ -244,13 +247,19 @@ impl Follow {
             })
             .map(|(node, _)| node.clone())
             .collect();
-        // Stopped under the lock, so a link that ends erases its member's
-        // unheard entry before a new link to that member can say it.
+        // Told to end under the lock, so a link that ends erases its member's
+        // unheard entry before a new link to that member can say it; its
+        // thread, which may be in a handshake, waited for once the lock is
+        // let go of.
+        let mut leaving = Vec::with_capacity(gone.len());
+        // What is said of each, audited once the lock is let go of.
+        let mut said = Vec::new();
         for node in gone {
             if let Some((_, upstream)) = upstreams.remove(&node) {
-                told(upstream.stop(), "a member's link, stopped as it left");
+                upstream.unfollow();
+                leaving.push(upstream);
             }
-            self.said(Severity::Information, &format!("{node} left, or moved"));
+            said.push((Severity::Information, format!("{node} left, or moved")));
         }
         for (node, member) in wanted {
             if upstreams.contains_key(&node) {
@@ -266,7 +275,7 @@ impl Follow {
             match Upstream::start(following, member.clone(), self.timing) {
                 Ok(upstream) => {
                     upstreams.insert(node.clone(), (member, upstream));
-                    self.said(Severity::Information, &format!("{node} followed"));
+                    said.push((Severity::Information, format!("{node} followed")));
                 }
                 Err(reason) => {
                     #[expect(
@@ -274,10 +283,8 @@ impl Follow {
                         reason = "the audit says it at every reading, unheard before or not"
                     )]
                     let _ = self.hub.not_heard(&self.node, &node, &reason.to_string());
-                    self.said(
-                        Severity::Warning,
-                        &format!("{node} cannot be followed: {reason}"),
-                    );
+                    let why = format!("{node} cannot be followed: {reason}");
+                    said.push((Severity::Warning, why));
                 }
             }
         }
@@ -290,6 +297,12 @@ impl Follow {
             .map(|(_, upstream)| upstream.link)
             .collect();
         drop(upstreams);
+        for (severity, message) in said {
+            self.said(severity, &message);
+        }
+        for upstream in leaving {
+            told(upstream.stop(), "a member's link, stopped as it left");
+        }
         self.hub
             .links_made(&held, self.timing.connect + self.timing.handshake);
     }
