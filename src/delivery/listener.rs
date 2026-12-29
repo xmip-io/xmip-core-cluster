@@ -47,7 +47,7 @@ impl fmt::Debug for Listener {
 
 impl EventSubscription {
     /// Call `each` for every Event, on a thread of its own, until the
-    /// returned [`Listener`] is dropped.
+    /// returned [`Listener`] is stopped or dropped.
     ///
     /// # Errors
     /// The operating system would not start the thread.
@@ -81,21 +81,24 @@ impl EventSubscription {
     }
 }
 
-impl Drop for Listener {
-    fn drop(&mut self) {
-        let Some(thread) = self.thread.take() else {
-            return;
-        };
-        if thread.thread().id() == thread::current().id() {
-            // Inside its own callback: unsubscribed here, so the close
-            // record is the keeper's before this drop returns.
-            self.slot.unsubscribe(&self.hub);
-        } else {
-            self.slot.queue.close();
-            // Joined here, so the close record is handed over before the
-            // drop returns; a callback that panicked is told, with what it
-            // said.
+impl Listener {
+    /// Stop: unsubscribed, the callback under way waited for, and none
+    /// after. Inside its own callback it waits for nothing, and that call is
+    /// the last. A callback that panicked is told, with what it said.
+    pub fn stop(mut self) {
+        self.slot.unsubscribe(&self.hub);
+        if let Some(thread) = self.thread.take()
+            && thread.thread().id() != thread::current().id()
+        {
             joined(thread, "an Event listener's callback").unwrap_or_default();
         }
+    }
+}
+
+/// Dropped unstopped, it is unsubscribed, its close record the keeper's
+/// before the drop returns, and a callback under way is waited for by none.
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.slot.unsubscribe(&self.hub);
     }
 }

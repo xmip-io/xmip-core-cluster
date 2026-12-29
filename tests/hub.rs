@@ -154,7 +154,7 @@ fn nothing_published_is_an_empty_delivery_after_the_timeout() {
 }
 
 #[test]
-fn a_listener_is_called_back_on_its_own_thread_until_dropped() {
+fn a_listener_is_called_back_on_its_own_thread_until_stopped() {
     let at = directory("listen");
     let hub = hub();
     let subscription = hub
@@ -181,8 +181,34 @@ fn a_listener_is_called_back_on_its_own_thread_until_dropped() {
         .expect("called back");
     assert_eq!(id, event.id);
     assert_ne!(thread, publisher, "never on the publisher's thread");
+    listener.stop();
+    assert_eq!(hub.subscriptions(), 0, "stopping the listener unsubscribes");
+}
+
+#[test]
+fn a_listener_dropped_while_its_callback_runs_waits_for_none_of_it() {
+    // The callback returns only after the drop has: a drop that waited for
+    // it would never return.
+    let at = directory("listen-drop");
+    let hub = hub();
+    let subscription = hub
+        .subscribe(subscriber(program(&at)), Filter::everything(), 0)
+        .expect("allowed");
+    let (called, was_called) = mpsc::channel();
+    let (dropped, was_dropped) = mpsc::channel::<()>();
+    let listener = subscription
+        .listen(move |_| {
+            called.send(()).expect("the test hears it");
+            was_dropped.recv().expect("the test dropped the listener");
+        })
+        .expect("a thread");
+    assert_eq!(hub.publish(received(Outcome::Success)), 1, "it took it");
+    was_called.recv().expect("called back");
+
     drop(listener);
+
     assert_eq!(hub.subscriptions(), 0, "dropping the listener unsubscribes");
+    dropped.send(()).expect("the callback still runs");
 }
 
 /// A listener the test holds until its own callback takes it and drops it.
