@@ -49,7 +49,7 @@ impl Hub {
                 format!("subscription {id} removed by {who}")
             }
             // No act an Event subscription takes: refused in its type's words.
-            Act::Replay | Act::Dismiss => {
+            Act::Replay | Act::Dismiss | Act::Debug | Act::Activate | Act::Deactivate => {
                 return Err(EventError::new(
                     EVENT_SUBSCRIPTION.takes(act).err().unwrap_or_default(),
                 ));
