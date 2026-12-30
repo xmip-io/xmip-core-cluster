@@ -108,13 +108,10 @@ impl Upstream {
     ) -> Result<Self, SyncError> {
         let (hub, by, config, audit, clock) = following;
         let address = member.address.clone().ok_or(SyncError::NoListener)?;
-        let Some((host, _)) = address.rsplit_once(':') else {
-            return Err(SyncError::NoPort(address));
+        let host = match net::authority::parse(&address) {
+            Ok((host, Some(_))) => host.to_string(),
+            _ => return Err(SyncError::NoPort(address)),
         };
-        let host = host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_string();
         let signal = Arc::new(Revision::default());
         hub.watch(&signal);
         let stopping = Arc::new(AtomicBool::new(false));
