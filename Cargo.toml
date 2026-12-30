@@ -22,7 +22,7 @@ party = { workspace = true, optional = true }
 context = { workspace = true, optional = true }
 # Delivery's: whether a subscriber may see what it asked for is the
 # authorization gate's decision, asked here and never written again.
-authorize = { workspace = true, optional = true }
+identity = { workspace = true, optional = true }
 # Delivery's: what a hub holds is published as observe's records, and who
 # is unheard is said as observe's Unheard.
 observe = { workspace = true, optional = true }
@@ -56,7 +56,7 @@ delivery = [
     "dep:xevent",
     "dep:party",
     "dep:context",
-    "dep:authorize",
+    "dep:identity",
     "dep:observe",
     "dep:action",
     "dep:resilience",
@@ -129,7 +129,7 @@ file = { workspace = true, features = ["test-support"] }
 retry = { workspace = true }
 # The policy the tests hand a hub, allowing the Parties they subscribe as:
 # the party technology of the authorize capability, never a copy of it.
-authorize-party = { workspace = true }
+identity-party = { workspace = true, default-features = false, features = ["authorize"] }
 # The sink the tests hand their audit, as every program hands it, read back
 # from the file: the file technology of the audit capability. And the
 # folder it writes in, removed once audit's keeper kept what the hub and the

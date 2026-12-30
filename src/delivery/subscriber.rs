@@ -17,18 +17,18 @@
 //! program's subscriber is the runtime's.
 //!
 //! Delivering an Event is Xmip presenting something to a Party, so the
-//! question put to the gate is a Send: `authorize::Action::Send`, the
+//! question put to the gate is a Send: `identity::authorize::Action::Send`, the
 //! artifact the scope the subscription reaches, and the Contract the Event
 //! type it asks for — each type once, or no Contract where it asks for
-//! every type. The decision is `authorize::authorize`'s and nobody else's;
+//! every type. The decision is `identity::authorize::authorize`'s and nobody else's;
 //! nothing configured is a refusal, as it is at every gate. Being in the
 //! process admits a subscriber to nothing (ADR-0065, amendment 2026-09-26):
 //! its Party is authorized as every other is, by the hub's gate
 //! (`gate.rs`).
 
 use audit::program_audit::ProgramAudit;
-use authorize::{Action, Attempt, Authorizer, Decision, authorize};
 use context::{Alignment, AuthenticatedIdentity, IdentityFacts, Minimum, OnMisalignment};
+use identity::authorize::{Action, Attempt, Authorizer, Decision, authorize};
 use party::Party;
 use xcore::{Clock, PartyId, SystemClock};
 

@@ -14,7 +14,7 @@ use action::Act;
 use audit::program_audit::ProgramAudit;
 use audit_file::FileSink;
 use audit_file::temporary::Folder;
-use authorize_party::PartyPolicy;
+use identity_party::authorize::PartyPolicy;
 use node::Stage;
 use xcore::PartyId;
 use xcore::latency::Rounds;

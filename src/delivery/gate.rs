@@ -13,7 +13,7 @@
 use std::sync::{Arc, RwLock};
 use xcore::lock::ReadWriteLocked;
 
-use authorize::Authorizer;
+use identity::authorize::Authorizer;
 
 use crate::delivery::hub::Hub;
 
@@ -50,7 +50,7 @@ mod tests {
     use audit::program_audit::ProgramAudit;
     use audit_file::FileSink;
     use audit_file::temporary::Folder;
-    use authorize_party::PartyPolicy;
+    use identity_party::authorize::PartyPolicy;
     use std::assert_matches;
     use std::path::Path;
     use xcore::PartyId;

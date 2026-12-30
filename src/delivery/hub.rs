@@ -32,7 +32,7 @@ use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
 use std::time::Duration;
 use xcore::lock::{Locked, ReadWriteLocked};
 
-use authorize::Authorizer;
+use identity::authorize::Authorizer;
 use observe::{EventSubscription as Published, Unheard};
 use xcore::Severity;
 
