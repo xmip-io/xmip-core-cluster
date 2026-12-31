@@ -67,7 +67,7 @@ without the plane (ADR-0065, amendment 2026-11-13).
   through that node's Parties. Its Party is then authorized by the hub's
   gate (`delivery::gate`), the one policy list the hub is handed by
   `Hub::authorize_by`, which the program hosting the hub takes from the
-  authorize capability (for "these Parties", `xmip-core-identity-party`'s
+  identity capability (for "these Parties", `xmip-core-identity-party`'s
   `PartyPolicy`, which this crate's tests use); `Hub::process` admits
   nobody until it is handed one (ADR-0065, amendment 2026-09-26). No node
   hands the process's hub its configured policy as it starts yet, so in a
