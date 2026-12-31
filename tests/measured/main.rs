@@ -18,6 +18,7 @@
     clippy::expect_used,
     reason = "a test's helper: a failed expect is the test failing"
 )]
+#![expect(clippy::panic, reason = "a test's helper: a panic is the test failing")]
 
 #[path = "../sync/test_cluster.rs"]
 mod test_cluster;
