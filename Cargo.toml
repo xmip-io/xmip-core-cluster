@@ -137,7 +137,7 @@ identity-party = { workspace = true, default-features = false, features = ["auth
 # 2026-11-20).
 audit-file = { workspace = true, features = ["test-support"] }
 # A test cluster's authority and each node's certificate. Test-only.
-rcgen = "0.14"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # Peers that hold the sync listener up rather than ask it anything, silent
 # or dribbling, the estate's one (`net::fixture::holding`). Test-only.
 net = { workspace = true, features = ["test-support"] }
